@@ -954,7 +954,7 @@ export class TerrainViewer {
 
   async loadRouteData(routeData) {
     const { coords, elevations, waypoints, weatherPoints, routeStats, timing, routeColors, cachedTerrain } = routeData;
-    if (!coords || coords.length < 2) return;
+    if (!coords || coords.length < 1) return;
     // A fresh route starts staged from scratch: full track until played, no
     // leftover fly-in from the previous route.
     this._playbackReveal = false;
@@ -4245,7 +4245,7 @@ export class TerrainViewer {
 
     waypoints.forEach((wp, i) => {
       const [lat, lng] = wp.coords || wp;
-      const elev = wp.elevation ?? 0;
+      const elev = wp.elevation != null ? wp.elevation : this._sampleGridElevation(lat, lng);
       const p = this._latLngToLocal(lat, lng, elev, bbox);
 
       // Prefer the gradient colour supplied by the 2D map (per-waypoint); fall

@@ -749,3 +749,56 @@ test('3D terrain: map features and landmarks can be picked and display details i
 
   expect(errors).toEqual([]);
 });
+
+test('3D 地形：無航點時以當下位置／地圖中心建立適當大小地形', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const elev = await mockElevation(page);
+  await mockFeatures(page);
+  await page.route(/api\.open-meteo\.com\/v1\/forecast/, (r) => r.abort());
+
+  await page.goto('/');
+  await expect(page.locator('#map')).toBeVisible();
+  await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
+
+  await open3dForCurrentRoute(page);
+  await expect(page.locator('#terrain-viewer')).not.toHaveClass(/hidden/);
+  await page.waitForFunction(
+    () => document.getElementById('tv-loading')?.classList.contains('hidden'),
+    null,
+    { timeout: 30_000 }
+  );
+
+  expect(elev.count).toBeGreaterThan(0);
+  await expect(page.locator('#terrain-canvas-wrap canvas')).toBeVisible();
+  await expect(page.locator('#tv-wp-count')).toHaveText('');
+  expect(errors).toEqual([]);
+});
+
+test('3D 地形：只有一個航點時以該航點為中心建立地形', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const elev = await mockElevation(page);
+  await mockFeatures(page);
+  await page.route(/api\.open-meteo\.com\/v1\/forecast/, (r) => r.abort());
+
+  await page.goto('/');
+  await expect(page.locator('#map')).toBeVisible();
+  await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
+
+  await addWaypointsAtFractions(page, [[0.5, 0.5]]);
+  await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(1);
+
+  await open3dForCurrentRoute(page);
+  await expect(page.locator('#terrain-viewer')).not.toHaveClass(/hidden/);
+  await page.waitForFunction(
+    () => document.getElementById('tv-loading')?.classList.contains('hidden'),
+    null,
+    { timeout: 30_000 }
+  );
+
+  expect(elev.count).toBeGreaterThan(0);
+  await expect(page.locator('#terrain-canvas-wrap canvas')).toBeVisible();
+  await expect(page.locator('#tv-wp-count')).toHaveText('(1)');
+  expect(errors).toEqual([]);
+});

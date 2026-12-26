@@ -164,11 +164,11 @@ test.describe('環狀功能選單 (Radial Features Menu)', () => {
     await page.locator('#btn-features-menu').click();
     await expect(page.locator('#radial-menu-overlay')).toHaveClass(/open/);
 
-    // 未規劃路線前預設鎖定，但標籤仍讀得到
+    // 無航點或單一航點亦可建立 3D 地形，預設可直接點擊
     const btn3d = page.locator('#btn-view-3d');
     await expect(btn3d).toBeVisible();
-    await expect(btn3d).toBeDisabled();
-    await expect(btn3d).toHaveAttribute('aria-disabled', 'true');
+    await expect(btn3d).toBeEnabled();
+    await expect(btn3d).toHaveAttribute('aria-disabled', 'false');
     await expect(btn3d.locator('.radial-btn-label')).toBeVisible();
   });
 

@@ -3030,6 +3030,23 @@ function clearTerrainCacheEntry(key) {
   clearTerrainFeaturesEntry(key);
 }
 
+// Fallback center when there is no routed path (0 or 1 waypoint): prefer the
+// single waypoint, otherwise the last GPS fix, otherwise the current map center.
+function resolveTerrainFallbackCenter() {
+  const wps = mapManager.waypoints;
+  if (wps && wps.length === 1 && Number.isFinite(wps[0]?.[0]) && Number.isFinite(wps[0]?.[1])) {
+    return { coords: [[wps[0][0], wps[0][1]]], source: 'waypoint' };
+  }
+  if (Array.isArray(lastGpsLatLng) && Number.isFinite(lastGpsLatLng[0]) && Number.isFinite(lastGpsLatLng[1])) {
+    return { coords: [[lastGpsLatLng[0], lastGpsLatLng[1]]], source: 'gps' };
+  }
+  const c = mapManager.map?.getCenter?.();
+  if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+    return { coords: [[c.lat, c.lng]], source: 'center' };
+  }
+  return null;
+}
+
 // Stable cache key for the current/imported route, derived from its waypoints
 // (or a downsample of the drawn track when there are none) plus the routing
 // mode, so geometry changes invalidate the cache but reopening the same route
@@ -3039,12 +3056,15 @@ function terrainRouteSignature() {
   let basis;
   if (wps && wps.length >= 2) {
     basis = wps.map(([a, b]) => `${a.toFixed(5)},${b.toFixed(5)}`).join('|');
-  } else {
-    const c = currentRouteCoords || [];
+  } else if (currentRouteCoords && currentRouteCoords.length >= 2) {
+    const c = currentRouteCoords;
     const step = Math.max(1, Math.floor(c.length / 24));
     const pts = [];
     for (let i = 0; i < c.length; i += step) pts.push(`${c[i][0].toFixed(4)},${c[i][1].toFixed(4)}`);
     basis = pts.join('|');
+  } else {
+    const fb = resolveTerrainFallbackCenter();
+    basis = fb ? `pt:${fb.source}:${fb.coords[0][0].toFixed(4)},${fb.coords[0][1].toFixed(4)}` : 'pt:none';
   }
   basis += `#${routeEngine.mode}|${roundTripMode ? 'rt' : ''}${oLoopMode ? 'ol' : ''}`;
   let h = 5381;
@@ -3322,8 +3342,10 @@ function renderTerrainMetrics(m) {
 
 async function openTerrainViewer(cacheKey = null, opts = {}) {
   try {
-    if (!currentRouteCoords || currentRouteCoords.length < 2) {
-      showNotification('請先規劃路線', 'warning');
+    const hasRoute = currentRouteCoords && currentRouteCoords.length >= 2;
+    const fallback = hasRoute ? null : resolveTerrainFallbackCenter();
+    if (!hasRoute && !fallback) {
+      showNotification('請先新增航點或移動地圖至目標位置', 'warning');
       return;
     }
     // Build/refresh for the current route when no explicit cache key is given.
@@ -3332,57 +3354,73 @@ async function openTerrainViewer(cacheKey = null, opts = {}) {
 
     // Planned routes come from the routing engine (allAlternatives); imported
     // tracks skip routing, so fall back to the drawn track + elevation profile.
-    const route = allAlternatives[selectedAltIndex];
+    // With 0 or 1 waypoint, build a centered patch around the fallback point.
     let routeCoords, routeElevs, routeStats;
-    if (route) {
-      routeCoords = route.coords;
-      routeElevs = route.fullElevations || route.elevations;
-      routeStats = {
-        distance: route.distance,
-        ascent: route.ascent,
-        descent: route.descent,
-        maxElev: route.maxElev,
-        minElev: route.minElev,
-      };
-    } else {
-      routeCoords = currentRouteCoords;
-      routeElevs = currentElevations;
-      const epStats = typeof elevationProfile?._calcStats === 'function' ? elevationProfile._calcStats() : {};
-      routeStats = {
-        distance: elevationProfile?.distances?.at?.(-1) || 0,
-        ascent: epStats.ascent,
-        descent: epStats.descent,
-        maxElev: epStats.maxElev,
-        minElev: epStats.minElev,
-      };
-    }
-
-    if (!routeCoords || routeCoords.length < 2) {
-      showNotification('路線資料尚未就緒', 'warning');
-      return;
-    }
-
-    const waypoints = mapManager.waypoints.map((wp, i) => {
-      const name = getWaypointLabel(i, wp[0], wp[1]);
-      let wpElev = 0;
-      if (routeElevs && routeCoords) {
-        let closest = 0;
-        let minDist = Infinity;
-        for (let j = 0; j < routeCoords.length; j++) {
-          const d = (routeCoords[j][0] - wp[0]) ** 2 + (routeCoords[j][1] - wp[1]) ** 2;
-          if (d < minDist) { minDist = d; closest = j; }
-        }
-        wpElev = routeElevs[closest] || 0;
+    if (hasRoute) {
+      const route = allAlternatives[selectedAltIndex];
+      if (route) {
+        routeCoords = route.coords;
+        routeElevs = route.fullElevations || route.elevations;
+        routeStats = {
+          distance: route.distance,
+          ascent: route.ascent,
+          descent: route.descent,
+          maxElev: route.maxElev,
+          minElev: route.minElev,
+        };
+      } else {
+        routeCoords = currentRouteCoords;
+        routeElevs = currentElevations;
+        const epStats = typeof elevationProfile?._calcStats === 'function' ? elevationProfile._calcStats() : {};
+        routeStats = {
+          distance: elevationProfile?.distances?.at?.(-1) || 0,
+          ascent: epStats.ascent,
+          descent: epStats.descent,
+          maxElev: epStats.maxElev,
+          minElev: epStats.minElev,
+        };
       }
-      // Reuse the 2D map's per-waypoint gradient colour so the pins match.
-      return {
-        coords: wp,
-        label: name,
-        elevation: wpElev,
-        color: waypointGradColors[i] || null,
-        distanceM: (Array.isArray(waypointCumDistM) ? waypointCumDistM[i] : null) ?? null,
-      };
-    });
+      if (!routeCoords || routeCoords.length < 2) {
+        showNotification('路線資料尚未就緒', 'warning');
+        return;
+      }
+    } else {
+      routeCoords = fallback.coords;
+      routeElevs = [];
+      routeStats = { distance: null, ascent: null, descent: null, maxElev: null, minElev: null };
+    }
+
+    const waypoints = hasRoute
+      ? mapManager.waypoints.map((wp, i) => {
+          const name = getWaypointLabel(i, wp[0], wp[1]);
+          let wpElev = 0;
+          if (routeElevs && routeCoords) {
+            let closest = 0;
+            let minDist = Infinity;
+            for (let j = 0; j < routeCoords.length; j++) {
+              const d = (routeCoords[j][0] - wp[0]) ** 2 + (routeCoords[j][1] - wp[1]) ** 2;
+              if (d < minDist) { minDist = d; closest = j; }
+            }
+            wpElev = routeElevs[closest] || 0;
+          }
+          // Reuse the 2D map's per-waypoint gradient colour so the pins match.
+          return {
+            coords: wp,
+            label: name,
+            elevation: wpElev,
+            color: waypointGradColors[i] || null,
+            distanceM: (Array.isArray(waypointCumDistM) ? waypointCumDistM[i] : null) ?? null,
+          };
+        })
+      : (mapManager.waypoints.length === 1
+        ? [{
+            coords: mapManager.waypoints[0],
+            label: getWaypointLabel(0, mapManager.waypoints[0][0], mapManager.waypoints[0][1]),
+            elevation: null,
+            color: waypointGradColors[0] || null,
+            distanceM: 0,
+          }]
+        : []);
 
     // Out-and-back / O-loop return-leg waypoints become playback stops too, so the
     // Relive close-up cards deal for every waypoint on the walked path — not just
@@ -3611,16 +3649,13 @@ function updateTerrainPlayerUI() {
 // If that route is a saved favourite, reuse the favourite's cache key so its
 // cached grid is shared; otherwise key the cache by the route signature.
 function build3dForCurrentRoute() {
-  if (!currentRouteCoords || currentRouteCoords.length < 2) {
-    showNotification('請先規劃路線', 'warning');
-    return;
-  }
   // Don't build from track/weather data that's still being computed.
   if (hasRouteWeatherBusyTasks()) {
     showNotification('路線或天氣資料處理中，請待完成後再建立 3D 地形', 'warning');
     return;
   }
-  const fav = findSavedCurrentRoute();
+  const hasRoute = currentRouteCoords && currentRouteCoords.length >= 2;
+  const fav = hasRoute ? findSavedCurrentRoute() : null;
   terrainActiveRouteKey = 'current';
   terrainCurrentRouteSnapshot = null;
   return openTerrainViewer(fav ? `fav:${fav.id}` : terrainRouteSignature());
@@ -4032,17 +4067,15 @@ initTvLanguageSelect();
 // 3D viewer day/night UI style toggle (shares the homepage light-theme state).
 tvToggleTheme?.addEventListener('click', toggleAppTheme);
 
-// Enable the 3D button only when a route exists AND no route/weather processing
-// is in flight — building the model mid-calculation would snapshot half-ready
-// track/weather data, so the button stays locked until everything settles.
+// Enable the 3D button whenever no route/weather processing is in flight —
+// with 0 or 1 waypoint the viewer builds a terrain patch centered on the
+// single waypoint or current location.
 function update3dButtonBadge() {
-  const hasRoute = currentRouteCoords && currentRouteCoords.length >= 2;
   const busy = hasRouteWeatherBusyTasks();
-  const disabled = !hasRoute || busy;
+  const disabled = busy;
   if (btnView3d) {
     btnView3d.disabled = disabled;
-    // Disabled state explains itself instead of looking broken.
-    btnView3d.title = disabled ? '規劃路線後即可切換 3D' : '建立 3D 地形';
+    btnView3d.title = '建立 3D 地形';
     btnView3d.setAttribute('aria-disabled', String(disabled));
   }
 }
