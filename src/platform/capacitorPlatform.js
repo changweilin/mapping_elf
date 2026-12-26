@@ -199,6 +199,40 @@ export const capacitorPlatform = {
     }
     return nativePlugins.Geolocation.getCurrentPosition(options || {});
   },
+  watchPosition(onUpdate, onError, options) {
+    if (!canUsePlugin('Geolocation')) {
+      return webPlatform.watchPosition(onUpdate, onError, options);
+    }
+    let active = true;
+    let resolvedWatchId = null;
+    const clearNativeWatch = (id) => {
+      if (id == null) return;
+      nativePlugins.Geolocation.clearWatch({ id }).catch(() => {});
+    };
+    const watchPromise = nativePlugins.Geolocation.watchPosition(options || {}, (pos, err) => {
+      if (!active) return;
+      if (err) {
+        onError?.(err);
+        return;
+      }
+      if (pos) onUpdate?.(pos);
+    });
+    watchPromise
+      .then((id) => {
+        resolvedWatchId = id;
+        if (!active) clearNativeWatch(id);
+      })
+      .catch((err) => {
+        if (active) onError?.(err);
+      });
+    return () => {
+      if (!active) return;
+      active = false;
+      if (resolvedWatchId != null) {
+        clearNativeWatch(resolvedWatchId);
+      }
+    };
+  },
   async readUrlAsFile(url, { filename = null, mimeType = null } = {}) {
     if (!canUsePlugin('Filesystem')) {
       throw new Error('Native file URL import is not available');
@@ -274,6 +308,8 @@ export const capacitorPlatform = {
         supported: false,
         platform: this.getPlatform(),
         formats: [],
+        offlineRouting: false,
+        routingFormats: [],
         reason: 'native-plugin-unavailable',
       };
     }
@@ -281,7 +317,7 @@ export const capacitorPlatform = {
   },
   async importOfflineMapSource() {
     if (!canUsePlugin('OfflineMaps')) {
-      throw new Error('離線底圖匯入僅支援 Android App');
+      throw new Error('離線底圖匯入僅支援 App 版');
     }
     return nativePlugins.OfflineMaps.importOfflineMapSource();
   },
@@ -289,12 +325,43 @@ export const capacitorPlatform = {
     if (!canUsePlugin('OfflineMaps')) return { deleted: false, supported: false };
     return nativePlugins.OfflineMaps.deleteOfflineMapSource(payload);
   },
+  async importOfflineMapTheme() {
+    if (!canUsePlugin('OfflineMaps')) {
+      throw new Error('離線底圖主題僅支援 Android App');
+    }
+    return nativePlugins.OfflineMaps.importOfflineMapTheme();
+  },
+  async deleteOfflineMapTheme(payload = {}) {
+    if (!canUsePlugin('OfflineMaps')) return { deleted: false, supported: false };
+    return nativePlugins.OfflineMaps.deleteOfflineMapTheme(payload);
+  },
   supportsOfflineMapRendering() {
     return canUsePlugin('OfflineMaps');
   },
   async getOfflineMapTile(payload = {}) {
     if (!canUsePlugin('OfflineMaps')) return { found: false, supported: false };
     return nativePlugins.OfflineMaps.getOfflineMapTile(payload);
+  },
+  supportsOfflineRouting() {
+    return canUsePlugin('OfflineMaps');
+  },
+  async importOfflineRoutingSegment() {
+    if (!canUsePlugin('OfflineMaps')) {
+      throw new Error('離線導航路網僅支援 Android App');
+    }
+    return nativePlugins.OfflineMaps.importOfflineRoutingSegment();
+  },
+  async deleteOfflineRoutingSegment(payload = {}) {
+    if (!canUsePlugin('OfflineMaps')) return { deleted: false, supported: false };
+    return nativePlugins.OfflineMaps.deleteOfflineRoutingSegment(payload);
+  },
+  async calculateOfflineRoute(payload = {}) {
+    if (!canUsePlugin('OfflineMaps')) return { found: false, supported: false, reason: 'native-plugin-unavailable' };
+    return nativePlugins.OfflineMaps.calculateOfflineRoute(payload);
+  },
+  async cancelOfflineRoute(payload = {}) {
+    if (!canUsePlugin('OfflineMaps')) return { cancelled: false, supported: false };
+    return nativePlugins.OfflineMaps.cancelOfflineRoute(payload);
   },
   exitApp() {
     if (!canUsePlugin('App')) return false;

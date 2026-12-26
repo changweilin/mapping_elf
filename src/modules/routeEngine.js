@@ -60,10 +60,170 @@ export class RouteEngine {
     this.lastRouteCoords = [];
     this.alternatives = []; // Array of { coords, distance, ascent, descent, score, elevations }
     this._elevCache = new Map();
+    this._offlineRouter = null;
+    this._offlineRoutingAvailable = false;
   }
 
   setMode(mode) {
     this.mode = mode;
+  }
+
+  setOfflineRouter(router) {
+    this._offlineRouter = router || null;
+  }
+
+  setOfflineRoutingAvailable(available) {
+    this._offlineRoutingAvailable = Boolean(available);
+  }
+
+  _canUseOfflineRouting() {
+    return Boolean(
+      this._offlineRoutingAvailable
+      && this._offlineRouter
+      && typeof this._offlineRouter.calculateRoute === 'function'
+    );
+  }
+
+  _offlineProfileForMode() {
+    if (this.mode === 'motorcycle') return 'moped';
+    if (this.mode === 'driving') return 'car-vario';
+    if (this.mode === 'walking') return 'shortest';
+    if (this.mode === 'cycling') return 'trekking';
+    return 'hiking-mountain';
+  }
+
+  _parseBrouterGeoJson(data, waypoints, extra = {}) {
+    if (!data?.features || data.features.length === 0) {
+      throw new Error('No route found from BRouter');
+    }
+    const feature = data.features[0];
+    // BRouter geojson coordinates are [lng, lat, elevation?] — swap only here (INC-101)
+    const rawCoords = feature.geometry.coordinates;
+    const coords = rawCoords.map((c) => [c[1], c[0]]);
+    const inlineElevations = rawCoords.some((c) => c.length > 2 && typeof c[2] === 'number')
+      ? rawCoords.map((c) => (typeof c[2] === 'number' ? c[2] : null))
+      : null;
+    // Anchor route endpoints exactly at the original waypoints (INC-133)
+    if (coords.length > 0) coords[0] = [...waypoints[0]];
+    if (coords.length > 1) coords[coords.length - 1] = [...waypoints[waypoints.length - 1]];
+    const messages = feature.properties?.messages || null;
+    return {
+      coords,
+      inlineElevations,
+      osrmDistance: Number(feature.properties?.['track-length']) || 0,
+      osrmDuration: Number(feature.properties?.['total-time']) || 0,
+      messages,
+      speedSegments: parseSpeedSegments(messages),
+      ...extra,
+    };
+  }
+
+  async _routeOfflineBrouter(waypoints, profile, signal = undefined) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const requestId = `off-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const onAbort = () => {
+      try {
+        this._offlineRouter.cancelRoute?.({ requestId });
+      } catch (_) {}
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let res;
+    try {
+      res = await this._offlineRouter.calculateRoute({
+        waypoints,
+        profile,
+        alternativeIdx: 0,
+        requestId,
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+    if (signal?.aborted || res?.cancelled) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!res?.found || !res?.geojson) {
+      throw new Error(res?.error || res?.reason || 'Offline routing failed');
+    }
+    const data = typeof res.geojson === 'string' ? JSON.parse(res.geojson) : res.geojson;
+    return this._parseBrouterGeoJson(data, waypoints, { isOfflineRoute: true });
+  }
+
+  async _routeOfflineBrouterPerSegment(waypoints, profile, signal = undefined) {
+    const coords = [];
+    const allElevations = [];
+    let allLegsHaveElev = true;
+    const allSpeedSegments = [];
+    let cumOffsetM = 0;
+
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const a = waypoints[i];
+      const b = waypoints[i + 1];
+      let legCoords;
+      let legElev = null;
+      let legSpeed = null;
+      try {
+        const leg = await this._routeOfflineBrouter([a, b], profile, signal);
+        legCoords = leg.coords;
+        legElev = leg.inlineElevations;
+        legSpeed = leg.speedSegments;
+      } catch (err) {
+        if (signal?.aborted || err?.name === 'AbortError') throw err;
+        console.warn('Offline BRouter segment failed, straight-lining leg:', err.message);
+        legCoords = [[...a], [...b]];
+      }
+      if (!Array.isArray(legElev) || legElev.length !== legCoords.length) {
+        allLegsHaveElev = false;
+      }
+      if (i === 0) {
+        coords.push(...legCoords);
+        if (allLegsHaveElev) allElevations.push(...legElev);
+      } else {
+        coords.push(...legCoords.slice(1));
+        if (allLegsHaveElev) allElevations.push(...legElev.slice(1));
+      }
+      if (Array.isArray(legSpeed) && legSpeed.length > 0) {
+        const segEnd = legSpeed[legSpeed.length - 1].endM;
+        for (const s of legSpeed) {
+          allSpeedSegments.push({
+            startM: s.startM + cumOffsetM,
+            endM: s.endM + cumOffsetM,
+            maxspeed: s.maxspeed,
+            baseKmh: s.baseKmh,
+          });
+        }
+        cumOffsetM += segEnd;
+      }
+    }
+
+    return {
+      coords,
+      inlineElevations: allLegsHaveElev && allElevations.length === coords.length ? allElevations : null,
+      osrmDistance: 0,
+      osrmDuration: 0,
+      speedSegments: allSpeedSegments.length > 0 ? allSpeedSegments : null,
+      isOfflineRoute: true,
+    };
+  }
+
+  async _tryOfflineFallback(waypoints, signal = undefined) {
+    if (!this._canUseOfflineRouting()) return null;
+    const profile = this._offlineProfileForMode();
+    try {
+      return [await this._routeOfflineBrouter(waypoints, profile, signal)];
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
+      console.warn('Offline BRouter combined routing failed, trying per-segment:', err.message);
+      try {
+        return [await this._routeOfflineBrouterPerSegment(waypoints, profile, signal)];
+      } catch (segErr) {
+        if (signal?.aborted || segErr?.name === 'AbortError') throw segErr;
+        console.warn('Offline BRouter per-segment routing failed:', segErr.message);
+        return null;
+      }
+    }
   }
 
   /**
@@ -91,8 +251,14 @@ export class RouteEngine {
     if (waypoints.length < 2) return [];
 
     let rawRoutes = [];
+    const isOnline = this._offlineRouter?.isOnline
+      ? this._offlineRouter.isOnline() !== false
+      : (typeof navigator === 'undefined' ? true : navigator.onLine !== false);
 
-    if (this.mode === 'hiking' || this.mode === 'motorcycle' || this.mode === 'driving') {
+    if (!isOnline && this._canUseOfflineRouting()) {
+      const offlineRoutes = await this._tryOfflineFallback(waypoints, signal);
+      rawRoutes = offlineRoutes || [{ coords: [...waypoints], inlineElevations: null, osrmDistance: 0, osrmDuration: 0, speedSegments: null }];
+    } else if (this.mode === 'hiking' || this.mode === 'motorcycle' || this.mode === 'driving') {
       const brouterProfile = this.mode === 'motorcycle' ? 'moped' : (this.mode === 'driving' ? 'car-fast' : 'hiking-mountain');
       try {
         const coordStr = waypoints.map((w) => `${w[1]},${w[0]}`).join('|');
@@ -102,33 +268,7 @@ export class RouteEngine {
         if (!resp.ok) throw new Error(`BRouter error: ${resp.status}`);
         
         const data = await resp.json();
-        if (!data.features || data.features.length === 0) {
-          throw new Error('No route found from BRouter');
-        }
-
-        const feature = data.features[0];
-        // BRouter geojson coordinates are [lng, lat, elevation?]
-        const rawCoords = feature.geometry.coordinates;
-        const coords = rawCoords.map((c) => [c[1], c[0]]);
-        const inlineElevations = rawCoords.some((c) => c.length > 2 && typeof c[2] === 'number')
-          ? rawCoords.map((c) => (typeof c[2] === 'number' ? c[2] : null))
-          : null;
-        // Anchor route endpoints exactly at the original waypoints (BRouter snaps to roads)
-        if (coords.length > 0) coords[0] = [...waypoints[0]];
-        if (coords.length > 1) coords[coords.length - 1] = [...waypoints[waypoints.length - 1]];
-        const distance = feature.properties['track-length'] || 0;
-        const duration = feature.properties['total-time'] || 0;
-        const messages = feature.properties.messages || null;
-        const speedSegments = parseSpeedSegments(messages);
-
-        rawRoutes = [{
-          coords,
-          inlineElevations,
-          osrmDistance: distance,
-          osrmDuration: duration,
-          messages,
-          speedSegments,
-        }];
+        rawRoutes = [this._parseBrouterGeoJson(data, waypoints)];
       } catch (err) {
         // BRouter 400s the WHOLE request when a single via-point can't be snapped
         // (e.g. a newly-added waypoint slightly off a mapped way). Rather than
@@ -139,14 +279,19 @@ export class RouteEngine {
         // would be drawn for waypoints the user has already moved past.
         if (signal?.aborted) throw err;
         console.warn(`BRouter ${brouterProfile} combined routing failed, falling back:`, err.message);
-        try {
-          rawRoutes = [await this._routeBrouterPerSegment(waypoints, brouterProfile, signal)];
-        } catch (segErr) {
-          if (signal?.aborted) throw segErr;
-          if (this.mode === 'driving' || this.mode === 'motorcycle') {
-            rawRoutes = await this._routeOsrmFallback(waypoints, signal);
-          } else {
-            rawRoutes = [{ coords: [...waypoints], inlineElevations: null, osrmDistance: 0, osrmDuration: 0, speedSegments: null }];
+        const offlineRoutes = await this._tryOfflineFallback(waypoints, signal);
+        if (offlineRoutes) {
+          rawRoutes = offlineRoutes;
+        } else {
+          try {
+            rawRoutes = [await this._routeBrouterPerSegment(waypoints, brouterProfile, signal)];
+          } catch (segErr) {
+            if (signal?.aborted) throw segErr;
+            if (this.mode === 'driving' || this.mode === 'motorcycle') {
+              rawRoutes = await this._routeOsrmFallback(waypoints, signal);
+            } else {
+              rawRoutes = [{ coords: [...waypoints], inlineElevations: null, osrmDistance: 0, osrmDuration: 0, speedSegments: null }];
+            }
           }
         }
       }
@@ -175,7 +320,8 @@ export class RouteEngine {
       } catch (err) {
         if (signal?.aborted) throw err;
         console.warn('OSRM routing failed, using fallback:', err.message);
-        rawRoutes = [{ coords: [...waypoints], osrmDistance: 0, osrmDuration: 0 }];
+        const offlineRoutes = await this._tryOfflineFallback(waypoints, signal);
+        rawRoutes = offlineRoutes || [{ coords: [...waypoints], osrmDistance: 0, osrmDuration: 0 }];
       }
     }
 

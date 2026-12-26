@@ -224,6 +224,11 @@ export function copyToClipboard(text, onDone) {
 
 export function showNotification(message, type = 'info', duration = 3500) {
   const container = document.getElementById('notifications');
+  if (!container) return;
+  const activeToasts = Array.from(container.children).filter((n) => !n.classList.contains('leaving'));
+  while (activeToasts.length >= 2) {
+    activeToasts.shift()?.remove();
+  }
   const el = document.createElement('div');
   el.className = `notification ${type}`;
   const icons = { success: '✓', error: '✗', info: 'ℹ', warning: '⚠' };

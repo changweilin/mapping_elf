@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Mapping Elf — GPX 軌跡生成器</title>
   <meta name="description" content="互動式地圖應用，支援離線/線上地圖、自動GPX軌跡生成、高度剖面圖、距離統計與天氣預報。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -21,6 +21,9 @@
         var isLight = (theme === 'light' || (!theme && window.matchMedia('(prefers-color-scheme: light)').matches));
         if (isLight) {
           document.documentElement.classList.add('light-theme');
+        }
+        if (localStorage.getItem('mappingElf_handedness') === 'left') {
+          document.documentElement.classList.add('left-handed');
         }
         // Set logos immediately to prevent flash
         var suffix = isLight ? '' : '_dark';
@@ -139,13 +142,54 @@
   <!-- Map Container -->
   <div id="map" class="map-container"></div>
 
+  <!-- Lightweight floating map search bar -->
+  <div id="map-search-bar" class="map-search-bar hidden" role="search" aria-label="關鍵字搜索">
+    <div class="map-search-row">
+      <input type="text" id="map-search-input" class="map-search-input" placeholder="輸入地名、座標..." autocomplete="off" />
+      <button type="button" class="icon-btn map-search-go-btn" id="btn-map-search-go" title="搜尋" aria-label="搜尋">
+        <svg viewBox="0 0 24 24" width="16" height="16">
+          <path
+            d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"
+            fill="currentColor" />
+        </svg>
+      </button>
+      <button type="button" class="icon-btn map-search-close-btn" id="btn-map-search-close" title="關閉" aria-label="關閉">
+        <svg viewBox="0 0 24 24" width="16" height="16">
+          <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41z" fill="currentColor" />
+        </svg>
+      </button>
+    </div>
+    <div class="search-results map-search-results" id="map-search-results" style="display:none;"></div>
+  </div>
+
+  <!-- Map offline / basemap status badge -->
+  <button type="button" id="map-offline-badge" class="map-offline-badge hidden" data-offline-state="online" title="開啟離線地圖管理" aria-label="開啟離線地圖管理">
+    <span class="map-offline-badge-dot" aria-hidden="true"></span>
+    <span class="map-offline-badge-text">離線模式</span>
+  </button>
+
   <!-- Floating map action buttons -->
   <div class="map-action-btns">
-    <button id="btn-map-search" class="map-action-btn" title="關鍵字搜索" aria-label="關鍵字搜索">
+    <button id="btn-map-undo" class="map-action-btn hidden" title="復原 (Ctrl+Z)" aria-label="復原 (Ctrl+Z)" disabled>
+      <svg viewBox="0 0 24 24" width="20" height="20">
+        <path
+          d="M12.5 8c-2.65 0-5.05 1.04-6.83 2.73L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.04 17.15 8 12.5 8z"
+          fill="currentColor" />
+      </svg>
+    </button>
+    <button id="btn-map-search" class="map-action-btn" title="關鍵字搜索" aria-label="關鍵字搜索" aria-expanded="false" aria-pressed="false">
       <svg viewBox="0 0 24 24" width="20" height="20">
         <path
           d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"
           fill="currentColor" />
+      </svg>
+    </button>
+    <button type="button" id="btn-browse-lock" class="map-action-btn" title="瀏覽防誤觸鎖定" aria-label="瀏覽防誤觸鎖定" aria-pressed="false">
+      <svg class="icon-unlocked" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M18 8h-1V6c0-2.76-2.24-5-5-5-2.28 0-4.2 1.53-4.81 3.63l1.92.56C9.49 3.92 10.64 3 12 3c1.66 0 3 1.34 3 3v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10zm-6-3c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2z" fill="currentColor" />
+      </svg>
+      <svg class="icon-locked" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6zm9 14H6V10h12v10zm-6-3c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2z" fill="currentColor" />
       </svg>
     </button>
     <button id="btn-fit-route" class="map-action-btn" title="回到軌跡">
@@ -155,7 +199,7 @@
           fill="currentColor" />
       </svg>
     </button>
-    <button id="btn-my-location" class="map-action-btn" title="回到當前位置">
+    <button type="button" id="btn-my-location" class="map-action-btn" title="GPS 定位／持續跟隨" aria-label="GPS 定位／持續跟隨" aria-pressed="false" data-gps-mode="off">
       <svg viewBox="0 0 24 24" width="20" height="20">
         <path
           d="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3c-.46-4.17-3.77-7.48-7.94-7.94V1h-2v2.06C6.83 3.52 3.52 6.83 3.06 11H1v2h2.06c.46 4.17 3.77 7.48 7.94 7.94V23h2v-2.06c4.17-.46 7.48-3.77 7.94-7.94H23v-2h-2.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"
@@ -792,6 +836,10 @@
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
             <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z" fill="currentColor" />
           </svg>
+        </button>
+        <button class="icon-btn handedness-toggle-btn" id="btn-toggle-handedness" type="button" title="切換左右手介面" aria-label="切換左右手介面" aria-pressed="false">
+          <span class="handedness-badge handedness-badge-right" aria-hidden="true">R</span>
+          <span class="handedness-badge handedness-badge-left" aria-hidden="true">L</span>
         </button>
         <button class="icon-btn" id="btn-toggle-theme" title="切換深淺色">
           <svg id="icon-moon" viewBox="0 0 24 24" width="18" height="18" style="display: block;">
@@ -1437,12 +1485,56 @@
             <div class="offline-pack-list" id="offline-map-source-list" aria-live="polite">
               <div class="offline-pack-empty">Web 版不支援魯地圖離線底圖匯入</div>
             </div>
+            <div class="offline-map-theme-row">
+              <select class="offline-map-theme-select" id="offline-map-theme-select" title="離線底圖主題風格" aria-label="離線底圖主題風格">
+                <option value="">預設風格 (OSMARENDER)</option>
+              </select>
+              <button type="button" class="icon-btn offline-pack-delete" id="btn-delete-offline-map-theme" title="移除此主題風格" aria-label="移除此主題風格" hidden>
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" fill="currentColor" />
+                </svg>
+              </button>
+            </div>
             <div class="settings-actions-btn-row offline-pack-actions">
               <button class="btn-secondary file-action-btn" id="btn-import-offline-map-source" title="匯入離線底圖來源">
                 <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                   <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" fill="currentColor" />
                 </svg>
                 <span>匯入底圖</span>
+              </button>
+              <button class="btn-secondary file-action-btn" id="btn-import-offline-map-theme" title="匯入魯地圖主題風格 (.xml / .zip)">
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <path d="M12 3a9 9 0 0 0 0 18 1.5 1.5 0 0 0 1.5-1.5c0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.42-4.03-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z" fill="currentColor" />
+                </svg>
+                <span>匯入主題</span>
+              </button>
+            </div>
+          </div>
+          <div class="offline-map-source-panel offline-routing-panel">
+            <div class="offline-panel-heading">
+              <div class="offline-panel-title">離線導航路網</div>
+              <div class="offline-panel-note">BRouter .rd5（Android）</div>
+            </div>
+            <div class="offline-map-download" id="offline-routing-download-links">
+              <div class="offline-map-download-btn-row">
+                <button type="button" class="btn-secondary offline-map-download-btn" data-offline-routing-download="brouter" title="下載 BRouter .rd5 離線路網檔">
+                  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                    <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" fill="currentColor" />
+                  </svg>
+                  <span class="offline-map-download-name">BRouter 路網</span>
+                  <span class="offline-map-download-region">台灣 E120_N20/N25</span>
+                </button>
+              </div>
+            </div>
+            <div class="offline-pack-list" id="offline-routing-segment-list" aria-live="polite">
+              <div class="offline-pack-empty">離線導航路網僅支援 Android App</div>
+            </div>
+            <div class="settings-actions-btn-row offline-pack-actions">
+              <button class="btn-secondary file-action-btn" id="btn-import-offline-routing-segment" title="匯入 BRouter .rd5 離線路網">
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" fill="currentColor" />
+                </svg>
+                <span>匯入路網</span>
               </button>
             </div>
           </div>
@@ -1476,69 +1568,74 @@
 
     <!-- Instructions Section -->
 
-    <div class="panel-group-label">關於</div>
-    <!-- About Me Section -->
-    <section class="panel-section about-me-section">
-      <div class="about-me-content">
-        <div class="about-me-title">About Me</div>
-        <div class="about-me-identity">
+    <!-- About Me Section (collapsed by default) -->
+    <section class="panel-section collapsible about-me-section">
+      <div class="section-header collapsible-header collapsed about-me-header" id="about-me-toggle-header">
+        <h3>
           <img src="./simple_owl_cursor.svg" alt="LOGO" class="about-me-logo owl-logo-simple" />
-          <div class="about-me-name">Chang Wei Lin</div>
-        </div>
-        <div class="about-me-quote">
-          <p class="quote-zh" data-i18n="quote.translation">我愛星空至深，無懼黑夜。</p>
-          <p class="quote-en">We have loved the stars too fondly to fear the dark.</p>
-          <p class="quote-source">— &lt;The Old Astronomer&gt; Sarah Williams</p>
-        </div>
-        <div class="about-me-social">
-          <a href="https://github.com/changweilin" target="_blank" rel="noopener" class="social-link github-link"
-            title="GitHub">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-              <path
-                d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
-            </svg>
-          </a>
-          <a href="https://www.linkedin.com/in/wei-lin-chang-ba38049a/" target="_blank" rel="noopener"
-            class="social-link linkedin-link" title="LinkedIn">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-              <path
-                d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z" />
-            </svg>
-          </a>
-          <a href="https://changweilin.github.io/demo_link/" target="_blank" rel="noopener"
-            class="social-link demo-link" title="Demo Link">
-            <img src="https://changweilin.github.io/demo_link/favicon.ico" width="20" height="20" alt="Demo Link" />
-          </a>
-          <span class="about-me-version">Version: 0.0.0</span>
-          <a href="https://forms.gle/bZTR3jsQZ4hT7cbm6" target="_blank" rel="noopener"
-            class="social-link feedback-link" title="問題回報">
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <path
-                d="M4 4h11.5l.4 2H20v9h-5.5l-.4-2H6v7H4V4zm2 2v5h9.8l.4 2H18V8h-3.8l-.4-2H6z"
-                fill="currentColor" />
-            </svg>
-            <span>問題回報</span>
-          </a>
-          <a href="https://changweilin.github.io/mapping_elf/privacy.html" target="_blank" rel="noopener"
-            class="social-link privacy-link" title="隱私政策">
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <path
-                d="M12 2.5 5 5.4v5.2c0 4.5 2.9 8.7 7 10.1 4.1-1.4 7-5.6 7-10.1V5.4l-7-2.9zm0 2.2 5 2.1v3.8c0 3.4-2 6.6-5 7.9-3-1.3-5-4.5-5-7.9V6.8l5-2.1zm-1 5.1h2v6h-2v-6zm0-3h2v2h-2v-2z"
-                fill="currentColor" />
-            </svg>
-            <span>隱私政策</span>
-          </a>
-        </div>
-        <div class="about-me-visitor-count" title="使用人數紀錄">
-          <span>使用人數</span>
-          <!-- Keep this namespace/page_id stable so the count continues across redesigns. -->
-          <img
-            src="https://visitor-badge.one9x.com/badge?page_id=mapping-elf.app&namespace=changweilin.mapping-elf&left_color=64748b&right_color=14b8a6"
-            alt="使用人數紀錄" loading="lazy" referrerpolicy="no-referrer" />
-        </div>
+          <span class="h3-label about-me-title">About Me</span>
+        </h3>
+        <span class="about-me-version">Version: 0.0.0</span>
+        <svg class="chevron-icon" viewBox="0 0 24 24" width="16" height="16">
+          <path d="M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z" fill="currentColor" />
+        </svg>
       </div>
-      <div class="panel-bottom-logo">
-        <img src="./mapping_owl_cursor.svg" alt="Large LOGO" class="owl-logo-mapping" />
+      <div class="collapsible-body collapsed" id="about-me-body">
+        <div class="about-me-content">
+          <div class="about-me-identity">
+            <div class="about-me-name">Chang Wei Lin</div>
+          </div>
+          <div class="about-me-quote">
+            <p class="quote-zh" data-i18n="quote.translation">我愛星空至深，無懼黑夜。</p>
+            <p class="quote-en">We have loved the stars too fondly to fear the dark.</p>
+            <p class="quote-source">— &lt;The Old Astronomer&gt; Sarah Williams</p>
+          </div>
+          <div class="about-me-social">
+            <a href="https://github.com/changweilin" target="_blank" rel="noopener" class="social-link github-link"
+              title="GitHub">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                <path
+                  d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+              </svg>
+            </a>
+            <a href="https://www.linkedin.com/in/wei-lin-chang-ba38049a/" target="_blank" rel="noopener"
+              class="social-link linkedin-link" title="LinkedIn">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                <path
+                  d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z" />
+              </svg>
+            </a>
+            <a href="https://changweilin.github.io/demo_link/" target="_blank" rel="noopener"
+              class="social-link demo-link" title="Demo Link">
+              <img src="https://changweilin.github.io/demo_link/favicon.ico" width="20" height="20" alt="Demo Link" />
+            </a>
+            <a href="https://forms.gle/bZTR3jsQZ4hT7cbm6" target="_blank" rel="noopener"
+              class="social-link feedback-link" title="問題回報">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  d="M4 4h11.5l.4 2H20v9h-5.5l-.4-2H6v7H4V4zm2 2v5h9.8l.4 2H18V8h-3.8l-.4-2H6z"
+                  fill="currentColor" />
+              </svg>
+              <span>問題回報</span>
+            </a>
+            <a href="https://changweilin.github.io/mapping_elf/privacy.html" target="_blank" rel="noopener"
+              class="social-link privacy-link" title="隱私政策">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  d="M12 2.5 5 5.4v5.2c0 4.5 2.9 8.7 7 10.1 4.1-1.4 7-5.6 7-10.1V5.4l-7-2.9zm0 2.2 5 2.1v3.8c0 3.4-2 6.6-5 7.9-3-1.3-5-4.5-5-7.9V6.8l5-2.1zm-1 5.1h2v6h-2v-6zm0-3h2v2h-2v-2z"
+                  fill="currentColor" />
+              </svg>
+              <span>隱私政策</span>
+            </a>
+          </div>
+          <div class="about-me-visitor-count" title="使用人數紀錄">
+            <span>使用人數</span>
+            <!-- Keep this namespace/page_id stable so the count continues across redesigns. -->
+            <img
+              src="https://visitor-badge.one9x.com/badge?page_id=mapping-elf.app&namespace=changweilin.mapping-elf&left_color=64748b&right_color=14b8a6"
+              alt="使用人數紀錄" loading="lazy" referrerpolicy="no-referrer" />
+          </div>
+        </div>
       </div>
     </section>
   </aside>

@@ -78,6 +78,30 @@ function getCurrentPosition(options) {
   });
 }
 
+function watchPosition(onUpdate, onError, options) {
+  if (!navigator.geolocation || typeof navigator.geolocation.watchPosition !== 'function') {
+    onError?.(new Error('Geolocation is not supported'));
+    return () => {};
+  }
+  let active = true;
+  const watchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      if (active) onUpdate?.(pos);
+    },
+    (err) => {
+      if (active) onError?.(err);
+    },
+    options,
+  );
+  return () => {
+    if (!active) return;
+    active = false;
+    try {
+      navigator.geolocation.clearWatch(watchId);
+    } catch (_) {}
+  };
+}
+
 function getNetworkStatus() {
   const nav = typeof navigator !== 'undefined' ? navigator : null;
   return {
@@ -111,6 +135,8 @@ function getOfflineMapImportCapabilities() {
     supported: false,
     platform: 'web',
     formats: [],
+    offlineRouting: false,
+    routingFormats: [],
     reason: 'web-not-supported',
   };
 }
@@ -131,6 +157,7 @@ export const webPlatform = {
     return readWithFileReader(file, 'readAsArrayBuffer');
   },
   getCurrentPosition,
+  watchPosition,
   vibrate(pattern) {
     if (navigator.vibrate) navigator.vibrate(pattern);
   },
@@ -150,11 +177,32 @@ export const webPlatform = {
   async deleteOfflineMapSource() {
     return { deleted: false, supported: false };
   },
+  async importOfflineMapTheme() {
+    throw new Error('離線底圖主題匯入僅支援 App 版');
+  },
+  async deleteOfflineMapTheme() {
+    return { deleted: false, supported: false };
+  },
   supportsOfflineMapRendering() {
     return false;
   },
   async getOfflineMapTile() {
     return { found: false, supported: false };
+  },
+  supportsOfflineRouting() {
+    return false;
+  },
+  async importOfflineRoutingSegment() {
+    throw new Error('離線導航路網僅支援 Android App');
+  },
+  async deleteOfflineRoutingSegment() {
+    return { deleted: false, supported: false };
+  },
+  async calculateOfflineRoute() {
+    return { found: false, supported: false, reason: 'web-not-supported' };
+  },
+  async cancelOfflineRoute() {
+    return { cancelled: false, supported: false };
   },
   getUserAgent() {
     return navigator.userAgent || '';

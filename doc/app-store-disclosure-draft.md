@@ -1,6 +1,7 @@
 # App Store Disclosure Draft
 
 Created: 2026-05-19
+Reviewed: 2026-12-26
 Source: `doc/privacy-data-flow.md`
 
 > Management note: disclosure basis stays here, but live-store review status, blockers, and next actions are centralized in [`../TODO.md`](../TODO.md).
@@ -20,10 +21,10 @@ This draft maps the current Mapping Elf behavior to app-store privacy review inp
 | Data collection | Location/route/search data is sent to third-party route, weather, geocoding, Windy, and map tile services only when the user uses related features. Offline tile export is provider-gated and disabled for bundled public raster providers as of 2026-05-20. |
 | Data sharing | No Mapping Elf account server is used. Third-party requests are part of the app functionality. |
 | Location | Approximate or precise location may be processed for current-location centering, route planning, weather, elevation, geocoding, and map tile display. Offline tile downloads can reveal selected area/zoom ranges if a provider is allow-listed later. |
-| User content | User-created routes, waypoint names, favorites, and exported GPX/KML/`.melmap` files are stored locally unless the user shares or exports them. |
+| User content | User-created routes, waypoint names, favorites, exported GPX/KML/`.melmap` files, and user-imported offline map/theme/routing files (`.map`, `.mbtiles`, `.xml`/`.zip`, `.rd5`) are stored locally unless the user shares or exports them. |
 | App activity | Route preferences, map view, weather cache, pace settings, and layout preferences are stored locally. |
 | Tracking | No advertising SDK, analytics SDK, crash-reporting SDK, account identity, or cross-app tracking is currently wired in source. |
-| Deletion | Users can clear routes, delete offline tile packs, reset local settings, or clear app/site data from OS/browser settings. |
+| Deletion | Users can clear routes, delete offline tile packs, delete imported offline maps/themes/routing segments, reset local settings, or clear app/site data from OS/browser settings. |
 
 ## Apple App Privacy Draft Basis
 

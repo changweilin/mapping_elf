@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { openTool } from './helpers/openTool.js';
+import { mapTiles } from './helpers/apiMocks.mjs';
 import { RoadNetworkGraph } from '../src/modules/gpsArtOptimizer.js';
 import { shapeSimilarity, strokeToLatLngRing, ringRouteDeviation, selectWaypointTs, waypointsFromTs } from '../src/modules/shapeRoutePlanner.js';
 import { shapeStroke } from './helpers/testShapes.mjs';
@@ -250,6 +251,8 @@ test('drawing board provides 12 preset shapes (愛心, 星星, 月亮, 太陽, �
 });
 
 test('drawing board anchors at most recently set waypoint without clearing existing original waypoints', async ({ page }) => {
+  await mapTiles(page);
+  await page.route(/brouter\.de|router\.project-osrm\.org|open-meteo\.com|nominatim\.openstreetmap\.org|overpass-api\.de/, (route) => route.abort());
   await openApp(page);
 
   // 1. Add 3 waypoints on the map: WP0, WP1, WP2

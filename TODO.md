@@ -45,9 +45,9 @@ Last updated: 2026-12-26
 | --- | --- | --- | --- | --- |
 | P1 | 完成 | 路線模式與配速活動整合 | 路線模式切換時帶出對應配速活動，並讓不適用的配速/熱量欄位在駕車模式下退場。 | 2026-05-24 完成；步行/山徑/自行車/駕車會同步配速活動，手動配速活動覆寫仍可用，完整 GUI suite 維持綠燈。 |
 | P2 | 完成 | 保存與分享整併 | 將 GPX/KML 匯入匯出、`.melmap`、離線圖磚與我的最愛收斂成「我的最愛 / 匯出」流程。 | 2026-05-25 完成第二階段微調；單一入口可加到最愛、匯入、匯出、管理離線包，且路線規劃 header 不再重複放保存/分享入口；既有 `.melmap` 與 favorites 契約維持相容。 |
-| P3 | 完成 | 天氣中心整併 | 將天氣表、天氣卡、Windy 連結與天氣快取收斂成「取得、調整、查看、比對」的任務流。 | 2026-07-29 完成；天氣設置區塊頂部新增「更新天氣／詳細天氣」任務流快速入口（取得＋跳到詳細天氣表的調整介面），與 Windy 比對選單（header）、天氣快取設定同區收斂；weather column persistence 邊界未動。待本機完整 GUI suite 綠燈複核。 |
-| P4 | 完成 | 航點顯示與批次操作整併 | 將中繼點生成、天氣圖示顯示、天氣卡批次收合與航點置中拆成更清楚的顯示/航點設定。 | 2026-07-29 完成；航點設置 body 重排為「顯示設置」（天氣圖示、主/副航點資訊、航點置中）在前、「集體操作」（連動對象＋批次收合）在後，副航點生成維持 header；純 DOM 重排，所有 ID 與接線不變。待本機 GUI suite 綠燈複核。 |
-| P5 | 完成 | 搜尋工具輕量化 | 將搜尋從側欄完整面板調整為更靠近地圖操作的工具入口，側欄保留結果與加入航點流程。 | 2026-07-29 完成；地圖浮動鈕列頂端新增搜尋入口（開側欄＋聚焦關鍵字搜尋框），關鍵字/座標搜尋與側欄結果、加航點流程不變；桌面與手機截圖確認不遮擋核心控制。待本機 GUI suite 綠燈複核。 |
+| P3 | 完成 | 天氣中心整併 | 將天氣表、天氣卡、Windy 連結與天氣快取收斂成「取得、調整、查看、比對」的任務流。 | 2026-07-29 完成；2026-12-26 本機 Windows 完整 Playwright GUI suite 綠燈複核完成。 |
+| P4 | 完成 | 航點顯示與批次操作整併 | 將中繼點生成、天氣圖示顯示、天氣卡批次收合與航點置中拆成更清楚的顯示/航點設定。 | 2026-07-29 完成；2026-12-26 本機 Windows 完整 Playwright GUI suite 綠燈複核完成。 |
+| P5 | 完成 | 搜尋工具輕量化 | 將搜尋從側欄完整面板調整為更靠近地圖操作的工具入口，側欄保留結果與加入航點流程。 | 2026-07-29 完成；2026-12-26 本機 Windows 完整 Playwright GUI suite 綠燈複核完成。 |
 
 ### 發布門檻主線
 
@@ -55,8 +55,23 @@ Last updated: 2026-12-26
 | --- | --- | --- | --- | --- |
 | R1 | 阻塞 | Native device validation | Android native bridge QA、iOS simulator/device validation | Android 完成 `doc/native-app-qa.md`；iOS 在 Mac/Xcode 驗證 safe area、檔案匯入匯出、外部連結與 TestFlight readiness。 |
 | R2 | 阻塞 | Android signing 與 internal testing artifact | upload keystore、release AAB rebuild、Google Play internal testing upload | 2026-05-20 重建 `android/app/build/outputs/bundle/release/app-release.aab` 成功但未簽章；需提供 ignored `android/keystore.properties` 與 upload key 後重建，才能上傳 internal testing。 |
-| R3 | 待辦 | 商店與合規收斂 | privacy URL、native screenshots、Google Play Data safety、Apple App Privacy、provider terms、dev-tool audit | 2026-05-20 已複查 audit 與 provider terms；bundled public raster providers 已禁用 tile export。仍需 live store forms、native screenshots、dev-tool findings 決策。 |
-| R4 | 進行中 | 原生離線底圖渲染 | Mapsforge `.map`、MBTiles renderer、圖層切換、授權標示 | 2026-05-25 已完成 Android app-private 匯入、來源 registry、raster MBTiles native tile bridge 與 Mapsforge `.map` 原生渲染（見合併紀錄）；剩餘主題/POI 強化與實機視覺/效能 QA（併入 R1 裝置阻塞）。 |
+| R3 | 待辦（待外部發布作業） | 商店與合規收斂 | privacy URL、native screenshots、Google Play Data safety、Apple App Privacy、provider terms、dev-tool audit | 2026-12-26 已執行 `npm audit fix` 修復 `@capacitor/android`/`@capacitor/ios` critical 漏洞（`npm audit --omit=dev` 歸零；剩餘 11 項 dev-tool 漏洞隔離於 `@capacitor/assets`）並同步更新 `privacy-data-flow.md`、`app-store-disclosure-draft.md`、`public/privacy.html`、`store-listing-draft.md`（納入離線底圖／主題／`.rd5` 算路與 Overpass 路網查詢）。仍需 live store forms、native screenshots、dev-tool findings 決策。 |
+| R4 | 完成（待實機 QA） | 原生離線底圖與導航算路 | Mapsforge `.map`、MBTiles renderer、圖層切換、授權標示、離線 `.rd5` 算路 | `R4-1`–`R4-10` 程式碼與單元/建置/E2E 驗證皆已完成（2026-12-26）；Android/iOS 實機與 Xcode 驗證併入 `R1`。 |
+
+#### R4 稽核待修項目（2026-12-26 新增）
+
+| 序 | 優先 | 狀態 | 項目 | 位置與說明 |
+| --- | --- | --- | --- | --- |
+| R4-1 | 高 | 完成 | Android 背景複製防 ANR | 2026-12-26 完成：`OfflineMapsPlugin.java` 新增單執行緒 `importExecutor`，`handleOfflineMapPicked` 改於背景執行複製、SHA-256 計算與 metadata 讀取，並改用 `getApplicationContext()` 避免持有 Activity context。 |
+| R4-2 | 高 | 完成 | 放寬 Android 選檔 MIME filter | 2026-12-26 完成：移除 `EXTRA_MIME_TYPES` 限制，保留 `*/*` 並由 `formatFor(extension, mimeType)` 驗證 `.map` / `.mbtiles` / SQLite 檔案。 |
+| R4-3 | 高 | 完成 | 支援魯地圖專用 Render Theme | 2026-12-26 完成：Android `OfflineMapsPlugin` 新增 `.xml` / `.zip` 主題匯入與刪除（含 Zip Slip 防護、`<rendertheme` 驗證、目錄級快取失效與 `ExternalRenderTheme` 切換）；前端新增主題索引（`themes`/`activeThemeId`）、下拉切換/匯入/刪除 UI、8 語系字串與 `MapManager.setOfflineMapTheme()` 自動重繪。 |
+| R4-4 | 高 | 完成（待 Xcode 實機驗證） | iOS `OfflineMapsPlugin` | 2026-12-26 完成：新增 `ios/App/App/OfflineMapsPlugin.swift` 與 `MainViewController.swift`，接線 `Main.storyboard` 與 `project.pbxproj`；支援 `UIDocumentPickerViewController` 匯入/刪除 `.map` 與 `.mbtiles`（存於 `Application Support/offline_maps/` 並設 `isExcludedFromBackup`）、`SQLite3` raster MBTiles 圖磚讀取與連線快取。`.map` 渲染與主題維持 `pending-native-renderer` / 不支援；Xcode 編譯與模擬器/實機 QA 併入 `R1`。 |
+| R4-5 | 中 | 完成 | MBTiles SQLite 連線快取 | 2026-12-26 完成：`OfflineMapsPlugin.java` 新增 `mbtilesDatabases` 連線快取（`OPEN_READONLY | NO_LOCALIZED_COLLATORS`），於 `deleteOfflineMapSource` 與 `handleOnDestroy` 關閉。 |
+| R4-6 | 中 | 完成 | Mapsforge 渲染並行化 | 2026-12-26 完成：`OfflineMapsPlugin.java` 新增有界 `tileExecutor`（2–4 執行緒）與 `MapsforgeRendererContext` worker pool（每 worker 獨立 `MapFile` / `DatabaseRenderer`，共用 `TileCache` / `RenderThemeFuture`），並以 `ReentrantReadWriteLock` 保護關閉時機。 |
+| R4-7 | 中 | 完成 | 保留多離線底圖圖層實例 | 2026-12-26 完成：`src/modules/mapManager.js` 新增 `_upsertOfflineMapSource()`，`activateOfflineMapSource()` 改為 upsert 後切換，不再刪除其他已註冊的 `offline:*` 圖層。 |
+| R4-8 | 中 | 完成 | 持久化上次選用的離線底圖 | 2026-12-26 完成：`src/main.js` 啟動/切換/刪除/來源變更時完整讀寫 `mappingElf_mapLayer` 之 `offline:<sourceId>`（未載入前不覆寫，遺失時清回目前圖層），並同步更新 `doc/state-contract.md`。 |
+| R4-9 | 低 | 完成 | 向量 MBTiles（`.pbf` / `.mvt`）支援 | 2026-12-26 完成：Android/iOS 移除 `unsupported-vector-tiles` 並新增 gzip 偵測/解壓（`GZIPInputStream` / Foundation `.zlib`）與無 `metadata.format` 時抽樣偵測；新增零依賴懶載 `src/modules/vectorTileRenderer.js`（MVT v2.1 解碼 + Canvas 2D 主題感知繪製）；`MapManager` 接線動態 import、`maxNativeZoom` 超倍縮放與深淺主題重繪，舊索引自動升級 `ready`。 |
+| R4-10 | 低 | 完成 | 離線導航算路（BRouter `.rd5`） | 2026-12-26 完成：Android 內嵌 `com.github.abrensch.brouter:brouter-core:1.7.11`（含 `lookups.dat` 與 6 個官方 `.brf` profiles），新增 `.rd5` 匯入/刪除/離線算路/取消 native bridge；`RouteEngine` 支援離線優先、線上失敗自動降級（含內嵌 SRTM 高程與端點錨定 INC-133）與逐段 fallback；iOS 維持 stub 與 `offlineRouting: false`。 |
 
 ## 已完成基線
 
@@ -71,6 +86,127 @@ Last updated: 2026-12-26
 - Android debug APK、debug AAB、release AAB 曾於 2026-05-19 本機 build 成功；native bridge QA 仍因沒有裝置/emulator 阻塞。
 
 ## 合併紀錄
+
+### 2026-12-26 R3 Security/Compliance Sync & Full Local GUI Verification Update
+
+- 狀態變更：完成 `P3`–`P5`、GUI 整理 Phase 2/3 與 A2 真實點擊之本機 Windows 完整 GUI suite 綠燈複核；推進 `R3 商店與合規收斂` 本地可執行項目（安全相依升級與隱私／商店文件同步），剩餘外部發布作業維持 `R3` 待辦。
+- 影響範圍：
+  - `package-lock.json`：執行 `npm audit fix` 將 `@capacitor/android`、`@capacitor/ios`、`@capacitor/core` 升至 `8.7.2`（修復 critical `GHSA-rvm3-566m-v7fv`）並將 `vite` 升至 `8.4.6`；`npm audit --omit=dev` 降為 `0 vulnerabilities`，剩餘 11 項 dev-tool 漏洞均隔離於開發期 `@capacitor/assets`。
+  - `doc/privacy-data-flow.md`、`doc/app-store-disclosure-draft.md`、`public/privacy.html`、`doc/store-listing-draft.md`：更新至 `2026-12-26`，補齊 App 私有離線底圖／主題／BRouter `.rd5` 算路儲存（已排除系統備份）、外部離線資源下載連結與繪圖轉路線 Overpass 路網查詢揭露。
+  - `test/shape-route-tool.spec.js`：為 `drawing board anchors at most recently set waypoint without clearing existing original waypoints` 補上 `mapTiles` 與外部 API abort stub，避免連網環境下即時天氣／地理編碼查詢導致 10s `isRouteWeatherBusy` 輪詢逾時。
+- 驗證：
+  - `npm.cmd audit --omit=dev`：`found 0 vulnerabilities`。
+  - `npm.cmd run test:unit`：9 項全數通過。
+  - `npm.cmd run build:app`、`npm.cmd run build:web`、`npm.cmd run test:chunks`：通過（`index-DW1uXsHz.js 757.3/798 kB`、`three 587.6/620 kB`）。
+  - `npm.cmd run android:build:debug`、`.\android\gradlew.bat -p android testDebugUnitTest`：`BUILD SUCCESSFUL`（`@capacitor/android` 8.7.2）。
+  - `npm.cmd run test:smoke`：216/218 通過；2 項逾時分別重跑確認：`test/terrain-3d.spec.js:342` 通過（58.8s），`test/shape-route-tool.spec.js` 補齊 stub 後全檔 13/13 通過（56.1s）。
+  - `npm.cmd run test:perf`：3/3 通過（sample KML: `firstWaypointVisibleMs=210ms`, `chartVisibleMs=440ms`, `importSettledMs=487ms`, `exportModalOpenMs=635ms`）。
+- 仍需追蹤：所有本地可執行主線已收斂；剩餘項目皆為外部發布門檻——`R1`（Android 實機／emulator QA、iOS Mac/Xcode 驗證）、`R2`（Android upload keystore 與已簽章 release AAB）、`R3`（live store forms、實機截圖與 `@capacitor/assets` dev-tool 決策）。
+
+### 2026-12-26 R4-10 Offline BRouter Routing Update
+
+- 狀態變更：`R4-10 離線導航算路（BRouter .rd5）` 完成；`R4` 全數 `R4-1`–`R4-10` 程式碼項目完成（Android/iOS 實機與 Mac/Xcode 驗證併入 `R1`）。
+- 影響範圍：
+  - `android/build.gradle`、`android/app/build.gradle`：加入 JitPack repository 與 `com.github.abrensch.brouter:{brouter-core,brouter-mapaccess,brouter-expressions}:1.7.11`（後兩者因 POM 標記為 `runtime` scope，補上以供編譯與 JUnit 存取）。
+  - `android/app/src/main/assets/brouter/`（新增 7 檔）：內建 BRouter `v1.7.11` 之 `lookups.dat`、`hiking-mountain.brf`、`shortest.brf`、`trekking.brf`、`car-vario.brf`、`moped.brf`、`dummy.brf`。
+  - `android/app/src/main/java/com/mappingelf/app/OfflineMapsPlugin.java`：新增 `importOfflineRoutingSegment`、`deleteOfflineRoutingSegment`、`calculateOfflineRoute`、`cancelOfflineRoute`、`offlineRouting: true`、`routingFormats: ["rd5"]`；單執行緒 `routingExecutor` 避免 `ProfileCache` 競爭；`.rd5` 檔名正規化、原子替換、取消註冊表與 `handleOnDestroy` 釋放。
+  - `ios/App/App/OfflineMapsPlugin.swift`：同步宣告 4 個 routing plugin methods，`getCapabilities` 回報 `offlineRouting: false`、`routingFormats: []` 並實作對應 stub。
+  - `src/platform/webPlatform.js`、`src/platform/capacitorPlatform.js`、`src/modules/offlineMapSourceIndex.js`：補齊對稱平台轉接方法與向後相容之 `routingSegments` 索引正規化/CRUD（以標準 `tileName` 為 key upsert）。
+  - `src/modules/routeEngine.js`：抽出共用 `_parseBrouterGeoJson`（維持 INC-101 座標轉換與 INC-133 端點錨定邊界），支援注入 `_offlineRouter`、離線優先算路（內嵌 SRTM 高程免聯網）、線上失敗自動降級至 `.rd5`、逐段 fallback 與 `AbortSignal` 取消轉發。
+  - `index.html`、`src/modules/offlineManager.js`、`src/main.js`、`src/modules/i18n.js`：於離線包分頁新增「離線導航路網」下載連結/清單/匯入/刪除 UI、接線 `routeEngine.setOfflineRouter` 與 `mapping-elf:offline-routing-segments-changed`，補齊 8 語系字串。
+  - `android/app/src/test/java/com/mappingelf/app/OfflineMapsPluginTest.java`、`test/offline-routing.test.mjs`（新增）、`package.json`、`test/native-config.mjs`、`test/chunk-output.mjs`、`doc/offline-tile-strategy.md`、`doc/state-contract.md`、`doc/native-app-qa.md`：補齊 JUnit（含 6 個 `.brf` 解析與缺檔測試）、Node 單元測試（`test:offline-routing` 併入 `test:unit`）、原生設定檢查與文件同步；`index-*` chunk 上限依 ratchet 規則由 `758 kB` 重設基準為 `798 kB`（約高於實測 `760.4 kB` 5%）。
+- 驗證：
+  - `.\android\gradlew.bat -p android testDebugUnitTest`：`BUILD SUCCESSFUL in 22s`（18 tests 全部通過，含 6 個內建 `.brf` 解析與缺 segment 保護測試）。
+  - `npm.cmd run test:unit`：9 項全數通過（含 `test:offline-routing` 與更新後 `test:native-config`）。
+  - `npm.cmd run build:app`、`npm.cmd run build:web`、`npm.cmd run test:chunks`：通過（app `index-ZPIh4K73.js 760.4/798 kB`、web `index-3XPF6Ng_.js 760.3/798 kB`、`three 592.4/620 kB`、`vectorTileRenderer 15.4/500 kB`、`shapeSolver.worker 61.0/500 kB`）。
+  - `npm.cmd run android:build:debug`：`BUILD SUCCESSFUL in 24s`（305 actionable tasks，D8/dexing 與 assets 打包成功）。
+  - `node test/run-playwright-with-preview.mjs test/import-export.spec.js`：9 passed (36.2s)。
+  - `node test/run-playwright-with-preview.mjs test/map-layer-theme.spec.js`：3 passed (23.2s)。
+  - `node test/run-playwright-with-preview.mjs test/smoke.spec.js`：10 passed (45.6s)。
+- 仍需追蹤：`R1` 實機驗證（Android 匯入真實 `.rd5`/`.map`/主題並以飛航模式測試、iOS Mac/Xcode 建置與實機驗證）；`R2` Android signing；`R3` 商店與合規收斂。
+
+### 2026-12-26 R4-9 Vector MBTiles Update
+
+- 狀態變更：`R4-9 向量 MBTiles（.pbf / .mvt）支援` 完成；`R4 原生離線底圖渲染` 維持進行中（剩餘 `R4-10`，及 `R4-4` Mac/Xcode 實機驗證併入 `R1`）。
+- 影響範圍：
+  - `android/app/src/main/java/com/mappingelf/app/OfflineMapsPlugin.java`、`android/app/src/test/java/com/mappingelf/app/OfflineMapsPluginTest.java`：移除 `unsupported-vector-tiles`，於 `metadata.format` 缺失時抽樣 `SELECT tile_data FROM tiles LIMIT 1` 偵測，新增 `detectTileMimeType` gzip 魔數（`0x1f 0x8b`）判斷與 `maybeGunzipTile`（`GZIPInputStream` + 16 MB 上限）；補齊 JUnit 測試。
+  - `ios/App/App/OfflineMapsPlugin.swift`：同步移除 `unsupported-vector-tiles`，新增 `peekSampleTile()`、`detectTileMimeType` gzip 判斷與 `maybeGunzipTile`（RFC 1952 header 解析 + Foundation `.zlib` 解壓 + 16 MB 上限，失敗回退交由 JS `DecompressionStream`）。
+  - `src/modules/vectorTileRenderer.js`（新增）：純 ESM、零依賴 MVT v2.1 解碼與 Canvas 2D 主題感知渲染器（`isVectorTileMimeType`、`decodeBase64ToUint8Array`、`maybeGunzipBytes`、`parseMvtTile`、`renderMvtTileToCanvas`、`decodeAndRenderVectorTile`），支援深/淺配色、孔洞多邊形（`nonzero`）、等高線與主等高線、步道路徑虛線、未知圖層 fallback 與 AABB 標籤防重疊。
+  - `src/modules/offlineMapSourceIndex.js`、`src/modules/offlineManager.js`、`src/modules/mapManager.js`：舊 `unsupported-vector-tiles` MBTiles 讀取時自動升級 `ready`；清單顯示 `MBTiles (MVT)`；`MapManager` 以動態 `import('./vectorTileRenderer.js')` 懶載入、支援 `maxNativeZoom` 超倍縮放、`setTileTheme` 重繪與 raster-typed MBTiles 動態回傳 protobuf 的離屏 canvas fallback。
+  - `package.json`、`test/vector-tile-renderer.test.mjs`（新增）、`test/offline-map-layers.test.mjs`、`test/native-config.mjs`、`doc/offline-tile-strategy.md`、`doc/state-contract.md`：補齊 MVT 解碼/渲染/gzip 炸彈防護單元測試（`test:vector-tiles` 併入 `test:unit`）、平台升級與懶載接線檢查、原生設定檢查，並同步文件。
+- 驗證：
+  - `node test/vector-tile-renderer.test.mjs`：`vector-tile-renderer check ok`。
+  - `node test/offline-map-layers.test.mjs`：`offline-map-layers check ok`。
+  - `npm.cmd run test:unit`：8 項全數通過（含新增 `test:vector-tiles` 與更新後 `test:native-config`）。
+  - `npm.cmd run build:web`、`npm.cmd run build:app`、`npm.cmd run test:chunks`：通過（`index` `747.7/758 kB`、`three` `592.4/620 kB`、`vectorTileRenderer` `15.4/500 kB`、`shapeSolver.worker` `61.0/500 kB`，且 `dist/index.html` 未預載 `vectorTileRenderer-`）。
+  - `node test/run-playwright-with-preview.mjs test/map-layer-theme.spec.js`：3 passed (8.2s)。
+  - `node test/run-playwright-with-preview.mjs test/import-export.spec.js`：9 passed (36.3s)。
+  - `android\gradlew.bat -p android testDebugUnitTest`、`npm.cmd run android:build:debug`：`BUILD SUCCESSFUL`。
+- 仍需追蹤：`R4-10` 離線導航算路；`R4-4` / `R4-9` iOS 需 Mac/Xcode 編譯與實機驗證（併入 `R1`）；`R2` Android signing；`R3` 商店與合規收斂。
+
+### 2026-12-26 R4-4 iOS OfflineMapsPlugin Update
+
+- 狀態變更：`R4-4 iOS OfflineMapsPlugin` Swift 實作與前端相容調整完成（待 Mac/Xcode 編譯與實機驗證，併入 `R1`）；`R4 原生離線底圖渲染` 維持進行中（剩餘 `R4-9`、`R4-10`）。
+- 影響範圍：
+  - `ios/App/App/OfflineMapsPlugin.swift`（新增）：實作 Capacitor 8 `CAPBridgedPlugin`（`jsName = "OfflineMaps"`），僅用系統框架（`Foundation`、`UIKit`、`UniformTypeIdentifiers`、`CryptoKit`、`SQLite3`）。支援 `getCapabilities`、`importOfflineMapSource`（`UIDocumentPickerViewController` + 256 KB 串流 SHA-256 + `isExcludedFromBackup` + container-UUID 相對路徑容錯）、`deleteOfflineMapSource`、`getOfflineMapTile`（執行緒安全 `MbtilesConnection` 唯讀快取 + `z < 30` 位移防溢位 + PNG/JPEG/WebP 魔數偵測）；`importOfflineMapTheme` / `deleteOfflineMapTheme` 回傳不支援；`.map` 標記 `pending-native-renderer`。
+  - `ios/App/App/MainViewController.swift`（新增）、`ios/App/App/Base.lproj/Main.storyboard`、`ios/App/App.xcodeproj/project.pbxproj`：改用 `MainViewController` 並於 `capacitorDidLoad()` 呼叫 `bridge?.registerPluginInstance(OfflineMapsPlugin())`，將兩個 Swift 檔登錄 Xcode `Sources`。
+  - `src/modules/offlineMapSourceIndex.js`：`normalizeRendererStatus` 僅於非 `ios` 平台將 `mapsforge` 自動升級為 `ready`。
+  - `src/platform/capacitorPlatform.js`、`src/modules/offlineManager.js`、`src/modules/i18n.js`：更新為「離線底圖匯入僅支援 App 版」與「離線底圖主題僅支援 Android App」並補齊 8 語系翻譯。
+  - `test/native-config.mjs`、`test/offline-map-layers.test.mjs`、`doc/offline-tile-strategy.md`、`doc/native-app-qa.md`：補齊 iOS 插件註冊/Xcode 專案引用檢查與平台感知 `rendererStatus` 正規化測試，同步文件。
+- 驗證：
+  - `node test/offline-map-layers.test.mjs`：`offline-map-layers check ok`。
+  - `npm.cmd run test:unit`：7 項全數通過（含更新後 `test:native-config`）。
+  - `npm.cmd run build:web`、`npm.cmd run build:app`、`npm.cmd run test:chunks`：通過（`index` `745.9/758 kB`、`three` `592.4/620 kB`、`shapeSolver.worker` `61.0/500 kB`）。
+  - `node test/run-playwright-with-preview.mjs test/import-export.spec.js`：9 passed (37.2s)。
+  - `node test/run-playwright-with-preview.mjs test/map-layer-theme.spec.js`：3 passed (8.6s)。
+- 仍需追蹤：Mac/Xcode 編譯與 iOS 模擬器/實機驗證（併入 `R1`）；`R4-9` 向量 MBTiles；`R4-10` 離線導航算路。
+
+### 2026-12-26 R4-3 Render Theme Update
+
+- 狀態變更：`R4-3 支援魯地圖專用 Render Theme` 完成；`R4 原生離線底圖渲染` 維持進行中（剩餘 `R4-4`、`R4-9`、`R4-10`）。
+- 影響範圍：
+  - `android/app/src/main/java/com/mappingelf/app/OfflineMapsPlugin.java`：`getCapabilities` 補 `renderThemes: true`；新增 `importOfflineMapTheme`、`deleteOfflineMapTheme`、`handleOfflineMapThemePicked`（支援 `.xml` 與 `.zip`，強制 `validateOfflineMapPath` Zip Slip 防護、5000 筆 / 100 MB 解壓上限、忽略 `__MACOSX` 與 `._*`、驗證 `<rendertheme`）；`MapsforgeRendererContext` 改以 `ExternalRenderTheme`（無指定時退回 `MapsforgeThemes.OSMARENDER`）並以 `map|theme` 為快取鍵，刪除地圖或主題目錄時精準關閉對應 renderer。
+  - `android/app/src/test/java/com/mappingelf/app/OfflineMapsPluginTest.java`：新增 `testThemeFormatFor`、`testFindRenderThemeXml`、`testExtractThemeZipAndZipSlipRejection`。
+  - `src/platform/webPlatform.js`、`src/platform/capacitorPlatform.js`：補齊 `importOfflineMapTheme` / `deleteOfflineMapTheme`。
+  - `src/modules/offlineMapSourceIndex.js`、`doc/state-contract.md`：向後相容擴充 `themes`、`activeThemeId` 與 CRUD/normalize helpers。
+  - `index.html`、`src/styles/main.css`、`src/modules/i18n.js`、`src/modules/offlineManager.js`、`src/modules/mapManager.js`、`src/main.js`：新增主題下拉選擇、匯入、刪除控制與 8 語系翻譯；`MapManager.setOfflineMapTheme()` 自動重繪已載入之 `mapsforge` 圖層。
+  - `test/offline-map-layers.test.mjs`：補齊主題 CRUD、向後相容 normalization 與 `setOfflineMapTheme` 接線檢查。
+- 驗證：
+  - `android\gradlew.bat testDebugUnitTest`：BUILD SUCCESSFUL in 18s。
+  - `node test/offline-map-layers.test.mjs`：`offline-map-layers check ok`。
+  - `npm.cmd run test:unit`：7 項全數通過。
+  - `npm.cmd run build:web`、`npm.cmd run build:app`、`npm.cmd run test:chunks`：通過（`index` `744.8/758 kB`、`three` `592.4/620 kB`、`shapeSolver.worker` `61.0/500 kB`）。
+  - `node test/run-playwright-with-preview.mjs test/map-layer-theme.spec.js`：3 passed (7.2s)。
+  - `node test/run-playwright-with-preview.mjs test/import-export.spec.js`：9 passed (33.2s)。
+  - `npm.cmd run android:build:debug`：BUILD SUCCESSFUL in 17s。
+- 仍需追蹤：`R4-4` iOS `OfflineMapsPlugin`（需 Mac/Xcode 驗證建置）、`R4-9` 向量 MBTiles、`R4-10` 離線導航算路；Android 實機匯入真實魯地圖 `.map` 與 `.zip` 主題仍併入 `R1`。
+
+### 2026-12-26 R4 Batch 1 Update
+
+- 狀態變更：`R4-1`、`R4-2`、`R4-5`、`R4-6`、`R4-7`、`R4-8` 完成；`R4 原生離線底圖渲染` 維持進行中（剩餘 `R4-3`、`R4-4`、`R4-9`、`R4-10`）。
+- 影響範圍：
+  - `android/app/src/main/java/com/mappingelf/app/OfflineMapsPlugin.java`：移除 `EXTRA_MIME_TYPES` 限制、新增背景 `importExecutor` 與有界 `tileExecutor`（`computeTilePoolSize()` 2–4）、快取 `mbtilesDatabases` SQLite 連線、`MapsforgeRendererContext` 改為獨立 `MapFile`/`DatabaseRenderer` 之 worker pool 並以 `ReentrantReadWriteLock` 保護關閉；覆寫 `handleOnDestroy()` 釋放執行緒池與快取資源。
+  - `android/app/src/test/java/com/mappingelf/app/OfflineMapsPluginTest.java`：新增 `testComputeTilePoolSizeBounds`。
+  - `src/modules/mapManager.js`：抽出 `_upsertOfflineMapSource()`，`activateOfflineMapSource()` 不再呼叫 `registerOfflineMapSources([source])` 誤刪其他 `offline:*` 圖層。
+  - `src/main.js`：新增 `isOfflineLayerName()`；`getPersistedMapLayer()` 不覆寫尚未載入的 `offline:<sourceId>`；`offline-map-source-activate`、`offline-map-source-delete`、`offline-map-sources-changed` 完整處理 `offline:<sourceId>` 註冊、持久化、自動還原與失效清理。
+  - `doc/state-contract.md`：更新 `mappingElf_mapLayer` 欄位說明納入 `offline:<sourceId>`。
+  - `test/offline-map-layers.test.mjs`（新增）、`test/map-layer-theme.spec.js`：新增多離線圖層保留與 `mappingElf_mapLayer` 持久化/清理回歸測試。
+- 驗證：
+  - `node test/offline-map-layers.test.mjs`：通過（`offline-map-layers check ok`）。
+  - `npm.cmd run test:unit`：7 項全數通過。
+  - `npm.cmd run build:web`、`npm.cmd run build:app`、`npm.cmd run test:chunks`：通過（`index` `736.7/758 kB`、`three` `592.4/620 kB`、`shapeSolver.worker` `61.0/500 kB`）。
+  - `node test/run-playwright-with-preview.mjs test/map-layer-theme.spec.js`：3 passed (5.4s)。
+  - `node test/run-playwright-with-preview.mjs test/import-export.spec.js`：9 passed (32.8s)。
+  - `android\gradlew.bat testDebugUnitTest`（搭配 `ANDROID_HOME=C:\Users\user\AppData\Local\Android\Sdk`、`JAVA_HOME=C:\Program Files\Android\Android Studio\jbr`）：BUILD SUCCESSFUL in 22s。
+  - `npm.cmd run android:build:debug`（同上環境變數）：BUILD SUCCESSFUL in 18s。
+- 仍需追蹤：`R4-3` 魯地圖專用 Render Theme、`R4-4` iOS `OfflineMapsPlugin`、`R4-9` 向量 MBTiles、`R4-10` 離線導航算路；實機驗證仍併入 `R1`。
+
+### 2026-12-26 R4 Audit Update
+
+- 狀態變更：`R4 原生離線底圖渲染` 維持進行中，新增 `R4-1`–`R4-10` 稽核待修與規劃項目。
+- 影響範圍：僅更新 `TODO.md` 控管清單；未修改程式碼。
+- 驗證：已靜態稽核 `OfflineMapsPlugin.java`、`MainActivity.java`、`android/app/build.gradle`、`src/modules/offlineManager.js`、`src/modules/offlineMapSourceIndex.js`、`src/modules/mapManager.js`、`src/main.js`、`src/modules/routeEngine.js` 及 `ios/App/App/`。
+- 仍需追蹤：優先處理 `R4-1`（背景複製防 ANR）、`R4-2`（MIME filter）、`R4-5`（MBTiles DB 快取）、`R4-7`（多離線圖層不互刪）、`R4-8`（離線底圖記憶），以及後續魯地圖 Theme（`R4-3`）、iOS 插件（`R4-4`）與離線算路（`R4-10`）。
 
 ### 2026-12-26 S2 Update
 

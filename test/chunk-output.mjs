@@ -15,12 +15,12 @@ const assetsDir = path.resolve('dist', 'assets');
 // lowered to the new measurement rather than left as headroom. Re-baseline
 // deliberately (measure, then set ≈5% above) when a feature legitimately grows
 // a chunk — never to silence an unexplained jump.
-// Measured 2026-12-26: index 721.0 kB (after splitting shape-solver out of
-// first paint — gpsArtOptimizer + shapeSolverCore now load on demand behind
-// dynamic import, removing ~50 kB net from initial load), three 592.4 kB.
+// Measured 2026-12-26: index 760.4 kB (after R4-3 render themes, R4-4 iOS
+// compat, R4-9 vector MBTiles wiring, and R4-10 offline BRouter routing UI +
+// 8-language i18n), three 592.4 kB.
 const DEFAULT_MAX_KB = 500;
 const ALLOWANCES_KB = [
-  { pattern: /^index-/, maxKB: 758 },
+  { pattern: /^index-/, maxKB: 798 },
   { pattern: /^three-/, maxKB: 620 },
 ];
 

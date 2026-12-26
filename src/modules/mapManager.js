@@ -181,6 +181,11 @@ export class MapManager {
     // While frozen for a data load, still permit appending a waypoint by
     // map-click (the route geometry is settled; move/insert stay blocked).
     this.allowAppendWhileFrozen = false;
+    this.isBrowseLocked = false;
+    this.onBrowseLockedInteraction = null; // callback(reason)
+    this.onUserMapDrag = null; // callback()
+    this._gpsAccuracyCircle = null;
+    this._gpsTrackingVisualActive = false;
     this.onWaypointChange = onWaypointChange;
     this.onRouteSelect = null; // callback(index)
     this.onRouteHover = null; // callback(lat, lng) | callback(null, null)
@@ -253,6 +258,8 @@ export class MapManager {
     this.tileLayers = {};
     this.tileLayerConfigs = { ...TILE_LAYERS };
     this.offlineMapSources = {};
+    this.offlineMapTheme = null;
+    this._vectorTileRendererPromise = null;
     for (const [name, config] of Object.entries(this.tileLayerConfigs)) {
       this.tileLayers[name] = L.tileLayer(config.url, {
         ...config.options,
@@ -293,6 +300,10 @@ export class MapManager {
         this.onMeasureClick?.(e.latlng.lat, e.latlng.lng);
         return;
       }
+      if (this.isBrowseLocked) {
+        this._notifyBrowseLockedInteraction('map-click');
+        return;
+      }
       // A double-tap that just fired (zoom) sometimes still delivers a trailing
       // single `click`; ignore clicks landing within the double-tap window after
       // a dblclick so the second tap doesn't drop a stray waypoint.
@@ -323,6 +334,9 @@ export class MapManager {
     });
 
     // Prevent waypoint creation on map pan/movement
+    this.map.on('dragstart', () => {
+      this.onUserMapDrag?.();
+    });
     this.map.on('movestart', () => {
       this.ignoreMapClick = true;
     });
@@ -680,6 +694,7 @@ export class MapManager {
     } else {
       this._mapCursor.setLatLng([lat, lng]);
     }
+    this._syncGpsTrackingCursorClass();
   }
 
   clearMapCursor() {
@@ -689,10 +704,70 @@ export class MapManager {
       this.map.removeLayer(this._mapCursor);
       this._mapCursor = null;
     }
+    this.clearGpsAccuracyCircle();
     this._mapCursorLatLng = null;
     if (this._lastPlacedCoordinate?.source === 'cursor') {
       this._lastPlacedCoordinate = null;
     }
+  }
+
+  _syncGpsTrackingCursorClass() {
+    const el = this._mapCursor?.getElement?.();
+    if (el) el.classList.toggle('is-gps-tracking', this._gpsTrackingVisualActive);
+  }
+
+  setGpsTrackingVisual(active) {
+    this._gpsTrackingVisualActive = !!active;
+    this._syncGpsTrackingCursorClass();
+  }
+
+  clearGpsAccuracyCircle() {
+    if (this._gpsAccuracyCircle) {
+      this.map.removeLayer(this._gpsAccuracyCircle);
+      this._gpsAccuracyCircle = null;
+    }
+  }
+
+  updateGpsPosition(lat, lng, accuracy = null, { pan = false, preservePopups = false, isFirstFix = false } = {}) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    if (Number.isFinite(accuracy) && accuracy > 0 && accuracy <= 5000) {
+      if (!this._gpsAccuracyCircle) {
+        this._gpsAccuracyCircle = L.circle([lat, lng], {
+          radius: accuracy,
+          className: 'gps-accuracy-circle',
+          interactive: false,
+          weight: 1.5,
+          opacity: 0.7,
+          fillOpacity: 0.14,
+        }).addTo(this.map);
+      } else {
+        this._gpsAccuracyCircle.setLatLng([lat, lng]);
+        this._gpsAccuracyCircle.setRadius(accuracy);
+      }
+    } else {
+      this.clearGpsAccuracyCircle();
+    }
+
+    if (!this._mapCursor || !preservePopups) {
+      this.setMapCursor(lat, lng);
+    } else {
+      this._mapCursorLatLng = [lat, lng];
+      this._lastPlacedCoordinate = { lat, lng, time: Date.now(), source: 'cursor' };
+      this._mapCursor.setLatLng([lat, lng]);
+      this._syncGpsTrackingCursorClass();
+    }
+
+    if (pan) {
+      if (isFirstFix) {
+        this.map.invalidateSize({ animate: false });
+        this.map.setView([lat, lng], Math.max(this.map.getZoom(), 14), { animate: true });
+      } else if (this.map.distance(this.map.getCenter(), [lat, lng]) > 3) {
+        this.map.panTo([lat, lng], { animate: true, duration: 0.45 });
+      }
+    }
+
+    this.onGpsFix?.(lat, lng);
   }
 
   getRecentCoordinate() {
@@ -966,7 +1041,7 @@ export class MapManager {
         if (this.onMapCursorAction) {
           this.onMapCursorAction(action, lat, lng);
         }
-        if (action === 'waypoint') {
+        if (action === 'waypoint' && !this.isBrowseLocked) {
           this.clearMapCursor();
         }
       });
@@ -1023,21 +1098,26 @@ export class MapManager {
     });
 
     renderableSources.forEach((source) => {
-      const layerName = this._offlineLayerName(source.id);
-      this.offlineMapSources[layerName] = source;
-      this.tileLayerConfigs[layerName] = this._offlineLayerConfig(source);
-      if (!this.tileLayers[layerName]) {
-        this.tileLayers[layerName] = this._createOfflineMapTileLayer(source, layerName);
-      }
+      this._upsertOfflineMapSource(source);
     });
 
     this._syncTileLayerClassNames();
   }
 
+  _upsertOfflineMapSource(source) {
+    const layerName = this._offlineLayerName(source.id);
+    this.offlineMapSources[layerName] = source;
+    this.tileLayerConfigs[layerName] = this._offlineLayerConfig(source);
+    if (!this.tileLayers[layerName]) {
+      this.tileLayers[layerName] = this._createOfflineMapTileLayer(source, layerName);
+    }
+    return layerName;
+  }
+
   activateOfflineMapSource(source) {
     if (!this._canRenderOfflineMapSource(source)) return false;
-    this.registerOfflineMapSources([source]);
-    this.switchLayer(this._offlineLayerName(source.id));
+    const layerName = this._upsertOfflineMapSource(source);
+    this.switchLayer(layerName);
     return true;
   }
 
@@ -1060,6 +1140,18 @@ export class MapManager {
     }
     this.currentTileTheme = nextTheme;
     this._syncTileLayerClassNames();
+    Object.entries(this.offlineMapSources).forEach(([layerName, source]) => {
+      if (!this._isVectorOfflineMapSource(source)) return;
+      const layer = this.tileLayers[layerName];
+      if (layer && typeof layer.redraw === 'function') layer.redraw();
+    });
+  }
+
+  setHandedness(handedness) {
+    if (!this.map) return;
+    const isLeft = handedness === 'left';
+    this.map.zoomControl?.setPosition?.(isLeft ? 'topright' : 'topleft');
+    this.map.attributionControl?.setPosition?.(isLeft ? 'bottomleft' : 'bottomright');
   }
 
   _syncTileLayerClassNames() {
@@ -1079,6 +1171,14 @@ export class MapManager {
 
   setFrozen(val) {
     this.isFrozen = val;
+  }
+
+  setBrowseLocked(val) {
+    this.isBrowseLocked = !!val;
+  }
+
+  _notifyBrowseLockedInteraction(reason) {
+    this.onBrowseLockedInteraction?.(reason);
   }
 
   addWaypoint(lat, lng, insertIndex = null) {
@@ -1151,6 +1251,10 @@ export class MapManager {
         this._notifyFrozenInteraction('waypoint-drag');
         return;
       }
+      if (this.isBrowseLocked) {
+        this._notifyBrowseLockedInteraction('waypoint-drag');
+        return;
+      }
       if (_isTouchActive || _longPressTimer !== null || _dragModeActive) return;
       _enableDrag();
     });
@@ -1199,6 +1303,15 @@ export class MapManager {
 
         if (this.isFrozen) {
           this._notifyFrozenInteraction('waypoint-drag');
+          restoreMapDragging();
+          if (_mouseGestureStarted) {
+            _mouseGestureStarted = false;
+            this._endWaypointGesture();
+          }
+          return;
+        }
+        if (this.isBrowseLocked) {
+          this._notifyBrowseLockedInteraction('waypoint-drag');
           restoreMapDragging();
           if (_mouseGestureStarted) {
             _mouseGestureStarted = false;
@@ -1381,6 +1494,16 @@ export class MapManager {
 
         if (this.isFrozen) {
           this._notifyFrozenInteraction('waypoint-drag');
+          _isTouchActive = false;
+          restoreMapDragging();
+          if (_touchGestureStarted) {
+            _touchGestureStarted = false;
+            this._endWaypointGesture();
+          }
+          return;
+        }
+        if (this.isBrowseLocked) {
+          this._notifyBrowseLockedInteraction('waypoint-drag');
           _isTouchActive = false;
           restoreMapDragging();
           if (_touchGestureStarted) {
@@ -2040,6 +2163,10 @@ export class MapManager {
           this._notifyFrozenInteraction('route-select');
           return;
         }
+        if (this.isBrowseLocked) {
+          this._notifyBrowseLockedInteraction('route-select');
+          return;
+        }
         if (this._clickTimeout) {
           clearTimeout(this._clickTimeout);
           this._clickTimeout = null;
@@ -2635,6 +2762,12 @@ export class MapManager {
           endReturnGesture();
           return;
         }
+        if (this.isBrowseLocked) {
+          this._notifyBrowseLockedInteraction('waypoint-drag');
+          restoreMapDragging();
+          endReturnGesture();
+          return;
+        }
 
         _returnDragActive = true;
         _returnJustDragged = true;
@@ -2862,6 +2995,7 @@ export class MapManager {
         L.DomEvent.stop(e);
         cancelLP();
         if (this.isFrozen) this._notifyFrozenInteraction('waypoint-drag');
+        else if (this.isBrowseLocked) this._notifyBrowseLockedInteraction('waypoint-drag');
       });
 
       const bindReturnWaypointDomFallback = () => {
@@ -3348,6 +3482,10 @@ export class MapManager {
           this._notifyFrozenInteraction('route-edit');
           return;
         }
+        if (this.isBrowseLocked) {
+          this._notifyBrowseLockedInteraction('route-edit');
+          return;
+        }
         platform.vibrate(40);
         startRouteInsertDrag(latlng, startSource);
       }, 500);
@@ -3500,6 +3638,10 @@ export class MapManager {
       if (lpTriggered || routeInsertDragActive) return;
       if (this.isFrozen) {
         this._notifyFrozenInteraction('route-edit');
+        return;
+      }
+      if (this.isBrowseLocked) {
+        this._notifyBrowseLockedInteraction('route-edit');
         return;
       }
 
@@ -4029,7 +4171,32 @@ export class MapManager {
       && platform.supportsOfflineMapRendering?.();
   }
 
+  _isVectorOfflineMapSource(source) {
+    return source?.format === 'mbtiles'
+      && String(source?.tileMimeType || '').toLowerCase().includes('protobuf');
+  }
+
+  _getVectorTileRenderer() {
+    if (!this._vectorTileRendererPromise) {
+      this._vectorTileRendererPromise = import('./vectorTileRenderer.js').catch((err) => {
+        this._vectorTileRendererPromise = null;
+        throw err;
+      });
+    }
+    return this._vectorTileRendererPromise;
+  }
+
   _offlineLayerConfig(source) {
+    const isVector = this._isVectorOfflineMapSource(source);
+    const hasMaxZoom = source.maxZoom !== null && source.maxZoom !== undefined;
+    const options = {
+      attribution: source.attribution || source.name || 'Offline map',
+      minZoom: source.minZoom ?? 0,
+      maxZoom: isVector && hasMaxZoom ? Math.max(source.maxZoom, 19) : (source.maxZoom ?? 22),
+    };
+    if (isVector && hasMaxZoom) {
+      options.maxNativeZoom = source.maxZoom;
+    }
     return {
       cssClass: 'map-tiles-offline map-tiles-native',
       provider: {
@@ -4042,31 +4209,93 @@ export class MapManager {
           reason: 'App 離線底圖暫不支援匯出為 .melmap 圖磚',
         },
       },
-      options: {
-        attribution: source.attribution || source.name || 'Offline map',
-        minZoom: source.minZoom ?? 0,
-        maxZoom: source.maxZoom ?? 22,
-      },
+      options,
     };
+  }
+
+  setOfflineMapTheme(theme) {
+    const next = theme?.storage?.xmlPath || theme?.storage?.relativeXmlPath ? theme : null;
+    const prevKey = this.offlineMapTheme ? `${this.offlineMapTheme.id || ''}|${this.offlineMapTheme.storage?.xmlPath || this.offlineMapTheme.storage?.relativeXmlPath || ''}` : '';
+    const nextKey = next ? `${next.id || ''}|${next.storage?.xmlPath || next.storage?.relativeXmlPath || ''}` : '';
+    if (prevKey === nextKey) return;
+    this.offlineMapTheme = next;
+    Object.entries(this.offlineMapSources).forEach(([layerName, source]) => {
+      if (source?.format !== 'mapsforge') return;
+      const layer = this.tileLayers[layerName];
+      if (layer && typeof layer.redraw === 'function') layer.redraw();
+    });
   }
 
   _createOfflineMapTileLayer(source, layerName) {
     const config = this._offlineLayerConfig(source);
+    const manager = this;
+    const isVector = this._isVectorOfflineMapSource(source);
     const OfflineMapTileLayer = L.GridLayer.extend({
       createTile(coords, done) {
+        if (isVector) {
+          const tile = document.createElement('canvas');
+          tile.width = 256;
+          tile.height = 256;
+          tile.style.width = '256px';
+          tile.style.height = '256px';
+          Promise.all([
+            platform.getOfflineMapTile?.({
+              ...source.storage,
+              format: source.format,
+              tileMimeType: source.tileMimeType || 'application/x-protobuf',
+              z: coords.z,
+              x: coords.x,
+              y: coords.y,
+            }),
+            manager._getVectorTileRenderer(),
+          ]).then(async ([result, renderer]) => {
+            if (result?.found && result?.dataUrl) {
+              await renderer.decodeAndRenderVectorTile(result.dataUrl, tile, {
+                size: 256,
+                pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+                theme: manager.currentTileTheme,
+                zoom: coords.z,
+              });
+            }
+            done(null, tile);
+          }).catch((err) => {
+            console.warn('Offline vector tile render failed:', err);
+            done(null, tile);
+          });
+          return tile;
+        }
+
         const tile = document.createElement('img');
         tile.alt = '';
         tile.setAttribute('role', 'presentation');
         tile.decoding = 'async';
         tile.src = TRANSPARENT_TILE_DATA_URL;
+        const themeStorage = source.format === 'mapsforge' ? manager.offlineMapTheme?.storage : null;
         platform.getOfflineMapTile?.({
           ...source.storage,
           format: source.format,
           tileMimeType: source.tileMimeType || '',
+          ...(themeStorage ? {
+            themePath: themeStorage.xmlPath || '',
+            relativeThemePath: themeStorage.relativeXmlPath || '',
+          } : {}),
           z: coords.z,
           x: coords.x,
           y: coords.y,
-        }).then((result) => {
+        }).then(async (result) => {
+          if (result?.found && result?.dataUrl && result?.mimeType === 'application/x-protobuf') {
+            const renderer = await manager._getVectorTileRenderer();
+            const offscreen = document.createElement('canvas');
+            await renderer.decodeAndRenderVectorTile(result.dataUrl, offscreen, {
+              size: 256,
+              pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+              theme: manager.currentTileTheme,
+              zoom: coords.z,
+            });
+            tile.src = offscreen.toDataURL('image/png');
+            done(null, tile);
+            return;
+          }
           tile.src = result?.dataUrl || TRANSPARENT_TILE_DATA_URL;
           done(null, tile);
         }).catch((err) => {

@@ -24,12 +24,16 @@ function assertIncludes(text, expected, label) {
 const packageJson = readJson('package.json');
 const packageLock = readJson('package-lock.json');
 const capacitorConfig = readJson('capacitor.config.json');
+const androidRootBuildGradle = readText('android/build.gradle');
 const androidBuildGradle = readText('android/app/build.gradle');
 const androidManifest = readText('android/app/src/main/AndroidManifest.xml');
 const androidMainActivity = readText('android/app/src/main/java/com/mappingelf/app/MainActivity.java');
 const androidOfflineMapsPlugin = readText('android/app/src/main/java/com/mappingelf/app/OfflineMapsPlugin.java');
 const iosProject = readText('ios/App/App.xcodeproj/project.pbxproj');
 const iosInfoPlist = readText('ios/App/App/Info.plist');
+const iosMainStoryboard = readText('ios/App/App/Base.lproj/Main.storyboard');
+const iosMainViewController = readText('ios/App/App/MainViewController.swift');
+const iosOfflineMapsPlugin = readText('ios/App/App/OfflineMapsPlugin.swift');
 
 const appVersion = packageJson.version;
 
@@ -42,8 +46,22 @@ assertIncludes(androidBuildGradle, 'versionCode 1', 'Android build.gradle');
 assertIncludes(androidBuildGradle, `versionName "${appVersion}"`, 'Android build.gradle');
 assertIncludes(androidBuildGradle, "def keystorePropertiesFile = rootProject.file('keystore.properties')", 'Android release signing config');
 assertIncludes(androidBuildGradle, 'signingConfigs.release', 'Android release signing config');
+assertIncludes(androidRootBuildGradle, 'https://jitpack.io', 'Android root build.gradle JitPack repo');
 assertIncludes(androidBuildGradle, 'org.mapsforge:mapsforge-map-android:0.25.0', 'Android Mapsforge renderer dependency');
 assertIncludes(androidBuildGradle, 'org.mapsforge:mapsforge-map-reader:0.25.0', 'Android Mapsforge map reader dependency');
+assertIncludes(androidBuildGradle, 'com.github.abrensch.brouter:brouter-core:1.7.11', 'Android BRouter core dependency');
+[
+  'lookups.dat',
+  'hiking-mountain.brf',
+  'shortest.brf',
+  'trekking.brf',
+  'car-vario.brf',
+  'moped.brf',
+  'dummy.brf',
+].forEach((assetName) => {
+  const fullPath = path.join(repoRoot, 'android/app/src/main/assets/brouter', assetName);
+  assert(fs.existsSync(fullPath), `Missing bundled BRouter asset: ${assetName}`);
+});
 
 assertIncludes(androidManifest, 'android:allowBackup="false"', 'Android manifest privacy setting');
 assertIncludes(androidManifest, 'android.intent.action.VIEW', 'Android manifest file-open intent filter');
@@ -56,6 +74,16 @@ assertIncludes(androidOfflineMapsPlugin, 'SQLiteDatabase.openDatabase', 'Android
 assertIncludes(androidOfflineMapsPlugin, 'renderFormats', 'Android offline map render capabilities');
 assertIncludes(androidOfflineMapsPlugin, 'DatabaseRenderer', 'Android Mapsforge tile renderer');
 assertIncludes(androidOfflineMapsPlugin, 'MapsforgeThemes.OSMARENDER', 'Android Mapsforge default render theme');
+assertIncludes(androidOfflineMapsPlugin, 'maybeGunzipTile', 'Android vector MBTiles gunzip helper');
+assertIncludes(androidOfflineMapsPlugin, 'GZIPInputStream', 'Android vector MBTiles gzip decompression');
+assertIncludes(androidOfflineMapsPlugin, 'offlineRouting', 'Android offline routing capability');
+[
+  'importOfflineRoutingSegment',
+  'deleteOfflineRoutingSegment',
+  'calculateOfflineRoute',
+  'cancelOfflineRoute',
+].forEach((method) => assertIncludes(androidOfflineMapsPlugin, method, 'Android OfflineMapsPlugin routing methods'));
+assert(!androidOfflineMapsPlugin.includes('unsupported-vector-tiles'), 'Android OfflineMapsPlugin must not mark vector MBTiles unsupported');
 [
   'application/gpx+xml',
   'application/vnd.google-earth.kml+xml',
@@ -75,5 +103,33 @@ assertIncludes(iosProject, 'CURRENT_PROJECT_VERSION = 1;', 'iOS build number');
   'public.xml',
   'public.zip-archive',
 ].forEach((typeId) => assertIncludes(iosInfoPlist, typeId, 'iOS document type declarations'));
+
+assertIncludes(iosMainViewController, 'class MainViewController: CAPBridgeViewController', 'iOS MainViewController subclass');
+assertIncludes(iosMainViewController, 'registerPluginInstance(OfflineMapsPlugin())', 'iOS OfflineMapsPlugin registration');
+assertIncludes(iosMainStoryboard, 'customClass="MainViewController"', 'iOS Main.storyboard root view controller');
+[
+  'CAPBridgedPlugin',
+  'jsName = "OfflineMaps"',
+  'UIDocumentPickerViewController',
+  'import SQLite3',
+  'getCapabilities',
+  'importOfflineMapSource',
+  'deleteOfflineMapSource',
+  'getOfflineMapTile',
+  'isExcludedFromBackup',
+  'maybeGunzipTile',
+  'offlineRouting',
+  'importOfflineRoutingSegment',
+  'deleteOfflineRoutingSegment',
+  'calculateOfflineRoute',
+  'cancelOfflineRoute',
+].forEach((token) => assertIncludes(iosOfflineMapsPlugin, token, 'iOS OfflineMapsPlugin'));
+assert(!iosOfflineMapsPlugin.includes('unsupported-vector-tiles'), 'iOS OfflineMapsPlugin must not mark vector MBTiles unsupported');
+[
+  'MainViewController.swift in Sources',
+  'OfflineMapsPlugin.swift in Sources',
+  'path = MainViewController.swift;',
+  'path = OfflineMapsPlugin.swift;',
+].forEach((token) => assertIncludes(iosProject, token, 'iOS Xcode project Swift sources'));
 
 console.log(`Native app config OK (${appVersion})`);

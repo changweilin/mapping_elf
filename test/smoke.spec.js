@@ -117,10 +117,242 @@ test('app shell loads without console errors', async ({ page }) => {
   await clickStable(page, '#btn-weather-quick-view');
   await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-weather/);
 
-  // Map-side search entry opens the panel and focuses the keyword search.
+  // Map-side search entry opens the lightweight floating search bar without opening the side panel.
+  await clickStable(page, '#btn-toggle-panel');
+  await expect(page.locator('#side-panel')).not.toHaveClass(/open/);
   await clickStable(page, '#btn-map-search');
+  await expect(page.locator('#map-search-bar')).toBeVisible();
+  await expect(page.locator('#side-panel')).not.toHaveClass(/open/);
+  await expect(page.locator('#map-search-input')).toBeFocused();
+  await page.locator('#map-search-input').fill('25.03396, 121.56447');
+  await clickStable(page, '#btn-map-search-go');
+  await expect(page.locator('#map-search-results .search-result-item').first()).toBeVisible();
+  await clickStable(page, '#btn-map-search-close');
+  await expect(page.locator('#map-search-bar')).toHaveClass(/hidden/);
+
+  // Language selector lives inside the side panel header, not the top toolbar.
+  await expect(page.locator('#toolbar #language-select')).toHaveCount(0);
+  await openSidePanel(page);
+  await expect(page.locator('#side-panel-header #language-select')).toBeVisible();
+
+  // About Me starts collapsed and expands on header click.
+  await expect(page.locator('#about-me-body')).toHaveClass(/collapsed/);
+  await clickStable(page, '#about-me-toggle-header');
+  await expect(page.locator('#about-me-body')).not.toHaveClass(/collapsed/);
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Phase B: explicit layer pills with offline map integration and map undo button', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const consoleErrors = await openApp(page);
+
+  // All built-in layer pills are visible and one-tap selectable on mobile width.
+  const builtInBtns = page.locator('#layer-switcher .layer-btn:not(.layer-btn--offline)');
+  await expect(builtInBtns).toHaveCount(3);
+  for (let i = 0; i < 3; i++) {
+    await expect(builtInBtns.nth(i)).toBeVisible();
+  }
+
+  // Dynamic offline base map capsule appears when sources change event fires.
+  await page.evaluate(() => {
+    document.dispatchEvent(new CustomEvent('mapping-elf:offline-map-sources-changed', {
+      detail: {
+        sources: [{ id: 'test-offline-1', name: '魯地圖測試', format: 'mbtiles' }],
+      },
+    }));
+  });
+  const offlinePill = page.locator('#layer-switcher .layer-btn--offline[data-offline-source-id="test-offline-1"]');
+  await expect(offlinePill).toBeVisible();
+  await expect(offlinePill).toContainText('魯地圖測試');
+
+  // Floating map undo button appears after adding a waypoint and hides after undo.
+  const mapUndo = page.locator('#btn-map-undo');
+  await expect(mapUndo).toHaveClass(/hidden/);
+  await clickStable(page, '#btn-map-search');
+  await page.locator('#map-search-input').fill('25.03396, 121.56447');
+  await clickStable(page, '#btn-map-search-go');
+  await clickStable(page, '#map-search-results .search-result-add');
+  await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(1);
+  await expect(mapUndo).not.toHaveClass(/hidden/);
+  await expect(mapUndo).toBeEnabled();
+  await clickStable(page, '#btn-map-undo');
+  await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(0);
+  await expect(mapUndo).toHaveClass(/hidden/);
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Phase C: browse lock, GPS continuous follow, and map offline status badge', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    window.__mappingElfTestHooks = { events: [] };
+    const stats = { watchCalls: 0, clearCalls: 0, nextId: 1 };
+    const watchers = new Map();
+    window.__gpsWatchStats = stats;
+    window.__emitGpsFix = (lat, lng, accuracy = 15) => {
+      for (const entry of watchers.values()) {
+        entry.onSuccess?.({
+          coords: { latitude: lat, longitude: lng, accuracy },
+          timestamp: Date.now(),
+        });
+      }
+    };
+    const mockGeo = {
+      getCurrentPosition(onSuccess, onError) {
+        if (window.__lastMockGps) {
+          onSuccess(window.__lastMockGps);
+          return;
+        }
+        onError?.({ code: 2, message: 'No fix yet' });
+      },
+      watchPosition(onSuccess, onError) {
+        const id = stats.nextId++;
+        stats.watchCalls += 1;
+        watchers.set(id, { onSuccess, onError });
+        return id;
+      },
+      clearWatch(id) {
+        stats.clearCalls += 1;
+        watchers.delete(id);
+      },
+    };
+    Object.defineProperty(navigator, 'geolocation', {
+      value: mockGeo,
+      configurable: true,
+    });
+  });
+
+  const consoleErrors = await openApp(page);
+
+  // 1) Browse anti-accidental-touch lock
+  const lockBtn = page.locator('#btn-browse-lock');
+  await expect(lockBtn).toBeVisible();
+  await expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
+  await clickStable(page, '#btn-browse-lock');
+  await expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('body')).toHaveClass(/browse-locked/);
+  expect(await page.evaluate(() => localStorage.getItem('mappingElf_browseLock'))).toBe('1');
+
+  // Map click while locked must not create a waypoint and should raise a warning toast.
+  const mapBox = await page.locator('#map').boundingBox();
+  await page.mouse.click(mapBox.x + mapBox.width * 0.6, mapBox.y + mapBox.height * 0.45);
+  await page.waitForTimeout(500);
+  await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(0);
+  await expect(page.locator('.notification').first()).toBeVisible();
+
+  // Reload persists browse lock.
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
+  await expect(page.locator('#btn-browse-lock')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('body')).toHaveClass(/browse-locked/);
+
+  // Unlock browse lock.
+  await clickStable(page, '#btn-browse-lock');
+  await expect(page.locator('#btn-browse-lock')).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => localStorage.getItem('mappingElf_browseLock'))).toBe('0');
+
+  // 2) GPS continuous follow mode
+  const gpsBtn = page.locator('#btn-my-location');
+  await expect(gpsBtn).toHaveAttribute('data-gps-mode', 'off');
+  await clickStable(page, '#btn-my-location');
+  await expect(gpsBtn).toHaveAttribute('data-gps-mode', 'follow');
+  await expect(gpsBtn).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => window.__gpsWatchStats.watchCalls)).toBe(1);
+
+  await page.evaluate(() => window.__emitGpsFix(25.03396, 121.56447, 18));
+  await expect(page.locator('.map-cursor-icon')).toHaveCount(1);
+  await expect(page.locator('path.gps-accuracy-circle')).toHaveCount(1);
+  await expect.poll(async () => page.evaluate(() => {
+    const c = window.__mappingElfTestHooks.mapManager.map.getCenter();
+    return Math.hypot(c.lat - 25.03396, c.lng - 121.56447);
+  })).toBeLessThan(0.002);
+
+  // Subsequent GPS update pans along while following.
+  await page.evaluate(() => window.__emitGpsFix(25.04200, 121.57200, 12));
+  await expect.poll(async () => page.evaluate(() => {
+    const c = window.__mappingElfTestHooks.mapManager.map.getCenter();
+    return Math.hypot(c.lat - 25.04200, c.lng - 121.57200);
+  })).toBeLessThan(0.002);
+
+  // User drag detaches follow -> 'locate'; cursor updates without yanking center back.
+  await page.evaluate(() => {
+    const m = window.__mappingElfTestHooks.mapManager.map;
+    m.stop();
+    m.fire('dragstart');
+  });
+  await expect(gpsBtn).toHaveAttribute('data-gps-mode', 'locate');
+  await expect(gpsBtn).toHaveAttribute('aria-pressed', 'true');
+  const detachedCenter = await page.evaluate(() => {
+    const c = window.__mappingElfTestHooks.mapManager.map.getCenter();
+    return { lat: c.lat, lng: c.lng };
+  });
+  await page.evaluate(() => window.__emitGpsFix(25.05000, 121.58000, 10));
+  await page.waitForTimeout(300);
+  const afterDetachedFix = await page.evaluate((prev) => {
+    const mm = window.__mappingElfTestHooks.mapManager;
+    const c = mm.map.getCenter();
+    return {
+      centerDist: Math.hypot(c.lat - prev.lat, c.lng - prev.lng),
+      cursorLat: mm._mapCursorLatLng?.[0],
+      cursorLng: mm._mapCursorLatLng?.[1],
+    };
+  }, detachedCenter);
+  expect(afterDetachedFix.centerDist).toBeLessThan(0.002);
+  expect(afterDetachedFix.cursorLat).toBeCloseTo(25.05000, 4);
+  expect(afterDetachedFix.cursorLng).toBeCloseTo(121.58000, 4);
+
+  // Click GPS button in 'locate' resumes 'follow' and re-centers.
+  await clickStable(page, '#btn-my-location');
+  await expect(gpsBtn).toHaveAttribute('data-gps-mode', 'follow');
+  await expect.poll(async () => page.evaluate(() => {
+    const c = window.__mappingElfTestHooks.mapManager.map.getCenter();
+    return Math.hypot(c.lat - 25.05000, c.lng - 121.58000);
+  })).toBeLessThan(0.002);
+
+  // Click GPS button in 'follow' stops watch and removes accuracy circle.
+  await clickStable(page, '#btn-my-location');
+  await expect(gpsBtn).toHaveAttribute('data-gps-mode', 'off');
+  await expect(gpsBtn).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => window.__gpsWatchStats.clearCalls)).toBeGreaterThanOrEqual(1);
+  await expect(page.locator('path.gps-accuracy-circle')).toHaveCount(0);
+
+  // 3) Map offline status badge
+  const badge = page.locator('#map-offline-badge');
+  await expect(badge).toHaveClass(/hidden/);
+
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    window.dispatchEvent(new Event('offline'));
+  });
+  await expect(badge).not.toHaveClass(/hidden/);
+  await expect(badge).toHaveAttribute('data-offline-state', 'offline-no-cache');
+
+  // Clicking badge opens the offline tab in the side panel.
+  await clickStable(page, '#map-offline-badge');
   await expect(page.locator('#side-panel')).toHaveClass(/open/);
-  await expect(page.locator('#search-input')).toBeFocused();
+  await expect(page.locator('#route-library-tab-offline')).toHaveClass(/active/);
+
+  // Back online hides badge again.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+    window.dispatchEvent(new Event('online'));
+  });
+  await expect(badge).toHaveClass(/hidden/);
+
+  // Online while viewing an offline basemap shows the emerald 'offline-map' badge.
+  await page.evaluate(() => {
+    const mm = window.__mappingElfTestHooks.mapManager;
+    mm.currentLayerName = 'offline:test-offline-1';
+    mm.tileLayers['offline:test-offline-1'] = { options: { maxZoom: 18 } };
+    mm.offlineMapSources['offline:test-offline-1'] = { id: 'test-offline-1', name: '魯地圖測試', format: 'mbtiles' };
+    document.dispatchEvent(new CustomEvent('mapping-elf:offline-status-changed', {
+      detail: { isOnline: true, cachedTileCount: 0 },
+    }));
+  });
+  await expect(badge).not.toHaveClass(/hidden/);
+  await expect(badge).toHaveAttribute('data-offline-state', 'offline-map');
+  await expect(badge).toContainText('魯地圖測試');
 
   expect(consoleErrors).toEqual([]);
 });

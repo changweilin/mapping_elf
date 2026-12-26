@@ -557,6 +557,56 @@ export class ElevationProfile {
     };
   }
 
+  _themeColors() {
+    const isLight = typeof document !== 'undefined'
+      && document.documentElement.classList.contains('light-theme');
+    if (isLight) {
+      return {
+        labelFill: '#0f172a',
+        labelHalo: 'rgba(255, 255, 255, 0.92)',
+        dotStroke: '#ffffff',
+        tickColor: '#475569',
+        gridColor: 'rgba(15, 23, 42, 0.08)',
+        borderColor: 'rgba(15, 23, 42, 0.14)',
+        tooltipBg: 'rgba(255, 255, 255, 0.96)',
+        tooltipText: '#0f172a',
+        tooltipBorder: 'rgba(15, 23, 42, 0.14)',
+      };
+    }
+    return {
+      labelFill: 'rgba(241, 245, 249, 0.95)',
+      labelHalo: 'rgba(15, 17, 23, 0.78)',
+      dotStroke: 'rgba(255, 255, 255, 0.85)',
+      tickColor: '#9ca3af',
+      gridColor: 'rgba(255, 255, 255, 0.05)',
+      borderColor: 'rgba(255, 255, 255, 0.08)',
+      tooltipBg: 'rgba(22, 24, 34, 0.94)',
+      tooltipText: '#f1f5f9',
+      tooltipBorder: 'rgba(255, 255, 255, 0.12)',
+    };
+  }
+
+  refreshTheme() {
+    if (!this.chart) return;
+    const theme = this._themeColors();
+    const tooltip = this.chart.options.plugins?.tooltip;
+    if (tooltip) {
+      tooltip.backgroundColor = theme.tooltipBg;
+      tooltip.titleColor = theme.tooltipText;
+      tooltip.bodyColor = theme.tooltipText;
+      tooltip.borderColor = theme.tooltipBorder;
+    }
+    ['x', 'y'].forEach((axisKey) => {
+      const axis = this.chart.options.scales?.[axisKey];
+      if (!axis) return;
+      if (axis.title) axis.title.color = theme.tickColor;
+      if (axis.ticks) axis.ticks.color = theme.tickColor;
+      if (axis.grid) axis.grid.color = theme.gridColor;
+      if (axis.border) axis.border.color = theme.borderColor;
+    });
+    this.chart.update('none');
+  }
+
   _renderChart() {
     this.emptyState.classList.add('hidden');
 
@@ -567,6 +617,7 @@ export class ElevationProfile {
 
     const labels = this.distances.map((d) => (d / 1000).toFixed(1));
     const ctx = this.canvas.getContext('2d');
+    const theme = this._themeColors();
 
     // Gradient fill
     const gradient = ctx.createLinearGradient(0, 0, 0, 160);
@@ -582,6 +633,7 @@ export class ElevationProfile {
         if (!markers || markers.length === 0) return;
         const { ctx: c, chartArea: { top, bottom, left, right }, scales } = chart;
         const totalM = self.distances[self.distances.length - 1] || 1;
+        const markerTheme = self._themeColors();
 
         markers.forEach((m) => {
           // Use Chart.js-rendered pixel coordinates so the dot sits exactly
@@ -635,26 +687,38 @@ export class ElevationProfile {
           c.beginPath();
           c.arc(xPx, yPx, r, 0, Math.PI * 2);
           c.fill();
-          c.strokeStyle = 'rgba(255,255,255,0.85)';
+          c.strokeStyle = markerTheme.dotStroke;
           c.lineWidth = 1.5;
           c.stroke();
 
           // Draw weather icon emoji and label if available
           if (!self.isCollapsed) {
-            c.textAlign = 'center';
             c.textBaseline = 'bottom';
-            
+
             if (m.weatherIcon) {
+              c.textAlign = 'center';
               c.font = '16px serif';
-              c.fillStyle = 'white';
+              c.fillStyle = markerTheme.labelFill;
               c.fillText(m.weatherIcon, xPx, yPx - r - 5);
             }
-            
+
             if (m.isWaypoint && m.label) {
-              c.font = 'bold 10px Inter, sans-serif';
-              c.fillStyle = 'rgba(255,255,255,0.8)';
+              const labelText = translatePhrase(m.label);
+              const edgeAlign = xPx < left + 28 ? 'left' : xPx > right - 28 ? 'right' : 'center';
+              const textX = edgeAlign === 'left'
+                ? Math.max(left + 2, xPx)
+                : edgeAlign === 'right'
+                  ? Math.min(right - 2, xPx)
+                  : xPx;
+              c.textAlign = edgeAlign;
+              c.font = 'bold 10.5px Inter, "Noto Sans TC", sans-serif';
               const yOffset = m.weatherIcon ? r + 22 : r + 5;
-              c.fillText(translatePhrase(m.label), xPx, yPx - yOffset);
+              c.lineJoin = 'round';
+              c.strokeStyle = markerTheme.labelHalo;
+              c.lineWidth = 3;
+              c.strokeText(labelText, textX, yPx - yOffset);
+              c.fillStyle = markerTheme.labelFill;
+              c.fillText(labelText, textX, yPx - yOffset);
             }
           }
 
@@ -735,8 +799,10 @@ export class ElevationProfile {
           legend: { display: false },
           tooltip: {
             enabled: !this.isCollapsed,
-            backgroundColor: 'rgba(22,24,34,0.9)',
-            borderColor: 'rgba(255,255,255,0.1)',
+            backgroundColor: theme.tooltipBg,
+            titleColor: theme.tooltipText,
+            bodyColor: theme.tooltipText,
+            borderColor: theme.tooltipBorder,
             borderWidth: 1,
             titleFont: { family: 'Inter', size: 11 },
             bodyFont: { family: 'Inter', size: 12, weight: '600' },
@@ -759,19 +825,19 @@ export class ElevationProfile {
             display: !this.isCollapsed,
             min: this.zoomMin,
             max: this.zoomMax,
-            title: { display: true, text: 'km', color: '#6b7280', font: { size: 10 } },
-            ticks: { color: '#6b7280', font: { size: 9 }, maxTicksLimit: 8 },
-            grid: { color: 'rgba(255,255,255,0.04)' },
-            border: { color: 'rgba(255,255,255,0.06)' },
+            title: { display: true, text: 'km', color: theme.tickColor, font: { size: 10 } },
+            ticks: { color: theme.tickColor, font: { size: 9 }, maxTicksLimit: 8 },
+            grid: { color: theme.gridColor },
+            border: { color: theme.borderColor },
           },
           y: {
             display: !this.isCollapsed,
             min: this.yZoomMin,
             max: this.yZoomMax,
-            title: { display: true, text: 'm', color: '#6b7280', font: { size: 10 } },
-            ticks: { color: '#6b7280', font: { size: 9 }, maxTicksLimit: 5 },
-            grid: { color: 'rgba(255,255,255,0.04)' },
-            border: { color: 'rgba(255,255,255,0.06)' },
+            title: { display: true, text: 'm', color: theme.tickColor, font: { size: 10 } },
+            ticks: { color: theme.tickColor, font: { size: 9 }, maxTicksLimit: 5 },
+            grid: { color: theme.gridColor },
+            border: { color: theme.borderColor },
           },
         },
         // We move click handling to a native listener to ensure clicks in 

@@ -11,8 +11,9 @@ This note turns the pre-app optimization offline-map item into an implementation
 - Offline tiles live in the Cache API cache named `mapping-elf-tiles`.
 - `.melmap` export can include route GPX and allow-listed `localStorage` state. Raster tile export is implemented, but the bundled public providers are currently disabled for public release until offline redistribution permission is confirmed.
 - `.melmap` route/state export stays available for every map layer, but tile export is disabled when the current provider is outside the offline export allow-list.
-- Native app offline basemap imports are managed separately from `.melmap`: Android can register copied Mapsforge `.map` and MBTiles files in the Cache API index named `mapping-elf-offline-map-sources`; web builds expose the registry state but do not enable import.
-- Android can render raster MBTiles and Mapsforge `.map` sources through the native `OfflineMaps.getOfflineMapTile` bridge and a Leaflet `GridLayer`. Vector MBTiles remain marked `unsupported-vector-tiles`.
+- Native app offline basemap imports are managed separately from `.melmap`: Android and iOS can register copied Mapsforge `.map` and MBTiles files in the Cache API index named `mapping-elf-offline-map-sources`; web builds expose the registry state but do not enable import.
+- Android can render raster MBTiles, vector MBTiles (`.pbf`/`.mvt` via lazy-loaded pure-JS MVT v2.1 Canvas renderer), and Mapsforge `.map` sources (plus custom `.xml`/`.zip` render themes) through the native `OfflineMaps.getOfflineMapTile` bridge and a Leaflet `GridLayer`. iOS supports raster and vector MBTiles import/delete/SQLite tile rendering via `OfflineMapsPlugin.swift`; `.map` files can be imported on iOS but remain marked `pending-native-renderer` until an iOS Mapsforge renderer is integrated.
+- Android embeds `brouter-core` (`1.7.11`) with bundled `lookups.dat` and mode profiles (`hiking-mountain`, `shortest`, `trekking`, `car-vario`, `moped`, `dummy`) under `assets/brouter/`. Users import BRouter `.rd5` segments into app-private `offline_routing_segments/` (indexed under `routingSegments` in `mapping-elf-offline-map-sources`). `RouteEngine` routes offline-first when disconnected and automatically falls back to local `.rd5` (with inline SRTM elevations and endpoint anchoring) when online routing fails.
 - Tile exports use the route bounds padded by 5%, then enumerate zoom levels from `8` through `min(17, layerInfo.maxZoom)` until the 8000-tile cap is reached.
 - Exported tile files are stored as `tiles/{layer}/{z}/{x}/{y}.png`.
 - Import restores tiles into `mapping-elf-tiles` and expands subdomain/retina URL variants so Leaflet can hit the cache regardless of the chosen subdomain.
@@ -30,7 +31,8 @@ Relevant code:
 - `src/modules/offlineTileIndex.js`: Cache API pack index, pack add/delete helpers, shared cache names.
 - `src/modules/offlineManager.js`: service worker registration, cache count display, full cache clearing.
 - `src/modules/offlineMapSourceIndex.js`: app-only offline basemap source registry for native imports.
-- `android/app/src/main/java/com/mappingelf/app/OfflineMapsPlugin.java`: Android document-picker bridge that copies `.map` and `.mbtiles` files into app-private storage, reads raster MBTiles tiles through SQLite, and renders Mapsforge `.map` tiles through Mapsforge's Android renderer.
+- `android/app/src/main/java/com/mappingelf/app/OfflineMapsPlugin.java`: Android document-picker bridge that copies `.map`, `.mbtiles`, and `.rd5` routing segment files into app-private storage, reads raster/vector MBTiles tiles through SQLite, renders Mapsforge `.map` tiles through Mapsforge's Android renderer, and runs embedded `brouter-core` offline routing.
+- `ios/App/App/OfflineMapsPlugin.swift` (registered via `MainViewController.swift`): iOS `UIDocumentPickerViewController` bridge that copies `.map` and `.mbtiles` files into `Application Support/offline_maps/` (`isExcludedFromBackup = true`) and reads raster MBTiles tiles via `SQLite3`. Mapsforge `.map` rendering and custom themes are not yet implemented on iOS.
 
 ## Size Estimation
 
@@ -165,6 +167,6 @@ Rules:
 
 - Android import copies selected `.map` or `.mbtiles` files into app-private `offline_maps/` storage and records size/checksum metadata.
 - Web import stays disabled because browsers cannot reliably persist and render these native basemap files.
-- Raster MBTiles imports are marked `ready` and can be activated as a native offline Leaflet layer. Vector MBTiles are marked `unsupported-vector-tiles`.
+- Raster and vector (`.pbf`/`.mvt`) MBTiles imports are marked `ready` and can be activated as a native offline Leaflet layer. Vector MBTiles are decoded and drawn lazily on `<canvas>` via `src/modules/vectorTileRenderer.js` with `maxNativeZoom` overzoom support and dark/light theme palettes (gzip decompression happens natively on Android/iOS with a JS `DecompressionStream` fallback).
 - Mapsforge `.map` imports are marked `ready` on Android and render as PNG tiles through a cached native Mapsforge renderer.
 - Deleting a source should remove both the registry entry and the app-private file when native storage is available.

@@ -37,7 +37,7 @@ Not exported in `.melmap` state:
 | --- | --- | --- | --- | --- | --- |
 | Route | `mappingElf_roundTrip`, `mappingElf_oLoop` | `'1'` or `'0'` | off; if both are on, O-loop is forced off | yes | yes |
 | Route | `mappingElf_routeMode` | string: `walking`, `hiking`, `cycling`, `driving` | `hiking` | yes | yes |
-| Route | `mappingElf_mapLayer` | string: `streets`, `topo`, `satellite` | `topo` after normalization | yes | yes |
+| Route | `mappingElf_mapLayer` | string: `streets`, `topo`, `satellite`, or `offline:<sourceId>` | `topo` after normalization (unavailable `offline:<sourceId>` falls back to `topo` until sources load or is cleared when missing) | yes | yes |
 | Route | `mappingElf_mapView` | JSON `{ lat, lng, zoom }` | app default map view | yes | yes |
 | Route | `mappingElf_geocode` | JSON object keyed by rounded coordinates | `{}` | yes | yes |
 | Route | `mappingElf_customNames` | JSON object keyed by rounded coordinates | `{}` | yes | yes |
@@ -75,6 +75,7 @@ Not exported in `.melmap` state:
 | Layout | `mappingElf_panelHeight` | legacy pixel height string | legacy fallback only | yes | yes |
 | Layout | `mappingElf_panelHeightRatio` | numeric ratio string | CSS/default ratio | yes | yes |
 | Session | `mappingElf_pendingGpx` | GPX XML string | none | no | yes |
+| Session | `mappingElf_browseLock` | `'1'` or `'0'` | `'0'` | no | yes |
 | User collection | `mappingElf_favorites` | JSON favorite route list | `[]` | no | no |
 
 ## Non-localStorage Durable Indexes
@@ -82,7 +83,7 @@ Not exported in `.melmap` state:
 | Index | Storage | Format | Default/Fallback | `.melmap` | Reset |
 | --- | --- | --- | --- | --- | --- |
 | Offline tile packs | Cache API `mapping-elf-tile-index` | JSON `{ version, packs }` | empty index | no | clear only through offline cache controls |
-| Native offline basemap sources | Cache API `mapping-elf-offline-map-sources` | JSON `{ version, sources }`; source records include `format`, app-private storage path, size, checksum, zoom range, tile MIME type, and renderer status. Android Mapsforge `.map` and raster MBTiles sources use `rendererStatus: "ready"`; vector MBTiles use `unsupported-vector-tiles`. | empty index; web import disabled | no | no |
+| Native offline basemap sources | Cache API `mapping-elf-offline-map-sources` | JSON `{ version, sources, themes, activeThemeId, routingSegments }`; source records include `format`, app-private storage path, size, checksum, zoom range, tile MIME type, and renderer status. `themes` stores imported Mapsforge render theme XML/ZIP records and `activeThemeId` selects the active theme (empty = default `OSMARENDER`). `routingSegments` stores Android-imported BRouter `.rd5` segment records keyed by canonical `tileName` (e.g. `E120_N20`). Android Mapsforge `.map` and raster/vector MBTiles sources use `rendererStatus: "ready"`; iOS raster/vector MBTiles use `rendererStatus: "ready"` while iOS `.map` uses `pending-native-renderer`. Legacy `unsupported-vector-tiles` MBTiles entries are auto-upgraded to `ready` on read. | empty index; web import disabled | no | no |
 
 ## Import And Reset Rules
 

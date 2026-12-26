@@ -15,9 +15,14 @@ import {
 } from './offlineTileIndex.js';
 import {
   addOfflineMapSource,
+  addOfflineMapTheme,
+  addOfflineRoutingSegment,
   getOfflineMapSource,
   readOfflineMapSourceIndex,
   removeOfflineMapSource,
+  removeOfflineMapTheme,
+  removeOfflineRoutingSegment,
+  setActiveOfflineMapTheme,
 } from './offlineMapSourceIndex.js';
 
 // External sources for Mapsforge .map base maps that the user imports via importOfflineMapSource().
@@ -26,10 +31,14 @@ const OFFLINE_MAP_DOWNLOAD_URLS = {
   rudymap: 'https://rudymap.tw/',
   openandromaps: 'https://www.openandromaps.org/en/downloads',
 };
+const OFFLINE_ROUTING_DOWNLOAD_URLS = {
+  brouter: 'https://brouter.de/brouter/segments4/',
+};
 
 export class OfflineManager {
   constructor() {
     this.isOnline = platform.getNetworkStatus().connected;
+    this.cachedTileCount = 0;
     this._statusDot = document.querySelector('.status-dot');
     this._statusText = document.querySelector('.offline-status span:last-child');
     this._cacheInfo = document.getElementById('cache-info');
@@ -37,7 +46,13 @@ export class OfflineManager {
     this._clearCacheBtn = document.getElementById('btn-clear-offline-cache');
     this._offlineMapSourceList = document.getElementById('offline-map-source-list');
     this._importOfflineMapBtn = document.getElementById('btn-import-offline-map-source');
+    this._importOfflineMapThemeBtn = document.getElementById('btn-import-offline-map-theme');
+    this._offlineMapThemeSelect = document.getElementById('offline-map-theme-select');
+    this._deleteOfflineMapThemeBtn = document.getElementById('btn-delete-offline-map-theme');
     this._offlineMapDownloadLinks = document.getElementById('offline-map-download-links');
+    this._offlineRoutingList = document.getElementById('offline-routing-segment-list');
+    this._importOfflineRoutingBtn = document.getElementById('btn-import-offline-routing-segment');
+    this._offlineRoutingDownloadLinks = document.getElementById('offline-routing-download-links');
 
     // main.js owns the progress readout (it owns all UI state wiring), so it
     // injects beginRouteWeatherBusyTask here. Null until then: the no-op
@@ -51,7 +66,13 @@ export class OfflineManager {
     this._clearCacheBtn?.addEventListener('click', () => this._handleClearAllClick());
     this._offlineMapSourceList?.addEventListener('click', (event) => this._handleOfflineMapSourceListClick(event));
     this._importOfflineMapBtn?.addEventListener('click', () => this._handleImportOfflineMapClick());
+    this._importOfflineMapThemeBtn?.addEventListener('click', () => this._handleImportOfflineMapThemeClick());
+    this._offlineMapThemeSelect?.addEventListener('change', () => this._handleOfflineMapThemeChange());
+    this._deleteOfflineMapThemeBtn?.addEventListener('click', () => this._handleDeleteOfflineMapThemeClick());
     this._offlineMapDownloadLinks?.addEventListener('click', (event) => this._handleOfflineMapDownloadClick(event));
+    this._offlineRoutingList?.addEventListener('click', (event) => this._handleOfflineRoutingListClick(event));
+    this._importOfflineRoutingBtn?.addEventListener('click', () => this._handleImportOfflineRoutingClick());
+    this._offlineRoutingDownloadLinks?.addEventListener('click', (event) => this._handleOfflineRoutingDownloadClick(event));
 
     this._updateStatus(this.isOnline);
   }
@@ -66,6 +87,15 @@ export class OfflineManager {
     }
   }
 
+  _emitOfflineStatus() {
+    document.dispatchEvent(new CustomEvent('mapping-elf:offline-status-changed', {
+      detail: {
+        isOnline: this.isOnline,
+        cachedTileCount: this.cachedTileCount,
+      },
+    }));
+  }
+
   _updateStatus(online) {
     this.isOnline = online;
     if (this._statusDot) {
@@ -74,27 +104,33 @@ export class OfflineManager {
     if (this._statusText) {
       this._statusText.textContent = translatePhrase(online ? '線上模式' : '離線模式');
     }
+    this._emitOfflineStatus();
     this.updateCacheInfo();
   }
 
   async updateCacheInfo() {
     if (!('caches' in window)) {
+      this.cachedTileCount = 0;
       this._setCacheInfo('快取瓦片：不支援');
       this._renderTilePacks([], { unsupported: true, cachedTileEntries: 0 });
+      this._emitOfflineStatus();
       await this.updateOfflineMapSourceInfo();
       return;
     }
     try {
       const cache = await caches.open(OFFLINE_TILE_CACHE_NAME);
       const keys = await cache.keys();
+      this.cachedTileCount = keys.length;
       this._setCacheInfo(`快取瓦片：${keys.length} 個`);
       const index = await readOfflineTileIndex();
       const cachedUrls = new Set(keys.map((request) => request.url));
       this._renderTilePacks(Object.values(index.packs || {}), { cachedTileEntries: keys.length, cachedUrls });
     } catch {
+      this.cachedTileCount = 0;
       this._setCacheInfo('快取瓦片：0 個');
       this._renderTilePacks([], { cachedTileEntries: 0 });
     }
+    this._emitOfflineStatus();
     await this.updateOfflineMapSourceInfo();
   }
 
@@ -174,17 +210,23 @@ export class OfflineManager {
   }
 
   async updateOfflineMapSourceInfo() {
-    if (!this._offlineMapSourceList && !this._importOfflineMapBtn) return;
+    if (!this._offlineMapSourceList && !this._importOfflineMapBtn && !this._offlineRoutingList) return;
 
     const capabilities = await this._getOfflineMapImportCapabilities();
     this._syncOfflineMapImportButton(capabilities);
 
     try {
       const index = await readOfflineMapSourceIndex();
-      this._renderOfflineMapSources(Object.values(index.sources || {}), capabilities);
+      const themes = index.themes || {};
+      const activeTheme = index.activeThemeId ? (themes[index.activeThemeId] || null) : null;
+      this._renderOfflineMapThemes(Object.values(themes), index.activeThemeId || '', capabilities);
+      this._renderOfflineMapSources(Object.values(index.sources || {}), capabilities, activeTheme);
+      this._renderOfflineRoutingSegments(Object.values(index.routingSegments || {}), capabilities);
     } catch (err) {
       console.error('Offline map source index render failed:', err);
-      this._renderOfflineMapSources([], capabilities);
+      this._renderOfflineMapThemes([], '', capabilities);
+      this._renderOfflineMapSources([], capabilities, null);
+      this._renderOfflineRoutingSegments([], capabilities);
     }
   }
 
@@ -194,6 +236,9 @@ export class OfflineManager {
       platform: platform.getPlatform?.() || platform.name || 'web',
       formats: ['mapsforge', 'mbtiles'],
       renderFormats: [],
+      renderThemes: false,
+      offlineRouting: false,
+      routingFormats: [],
     };
     try {
       return {
@@ -206,12 +251,121 @@ export class OfflineManager {
   }
 
   _syncOfflineMapImportButton(capabilities = {}) {
-    if (!this._importOfflineMapBtn) return;
     const supported = capabilities.supported === true;
-    this._importOfflineMapBtn.disabled = !supported;
-    this._importOfflineMapBtn.title = translatePhrase(
-      supported ? '匯入離線底圖來源' : '離線底圖匯入僅支援 Android App'
-    );
+    if (this._importOfflineMapBtn) {
+      this._importOfflineMapBtn.disabled = !supported;
+      this._importOfflineMapBtn.title = translatePhrase(
+        supported ? '匯入離線底圖來源' : '離線底圖匯入僅支援 App 版'
+      );
+    }
+    if (this._importOfflineMapThemeBtn) {
+      const themeSupported = supported && capabilities.renderThemes !== false;
+      this._importOfflineMapThemeBtn.disabled = !themeSupported;
+      this._importOfflineMapThemeBtn.title = translatePhrase(
+        themeSupported
+          ? '匯入魯地圖主題風格 (.xml / .zip)'
+          : (supported ? '離線底圖主題僅支援 Android App' : '離線底圖匯入僅支援 App 版')
+      );
+    }
+    if (this._importOfflineRoutingBtn) {
+      const routingSupported = supported && capabilities.offlineRouting === true;
+      this._importOfflineRoutingBtn.disabled = !routingSupported;
+      this._importOfflineRoutingBtn.title = translatePhrase(
+        routingSupported ? '匯入 BRouter .rd5 離線路網' : '離線導航路網僅支援 Android App'
+      );
+    }
+  }
+
+  _renderOfflineMapThemes(themes = [], activeThemeId = '', capabilities = {}) {
+    if (!this._offlineMapThemeSelect) return;
+    const sorted = [...themes].sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0));
+    this._offlineMapThemeSelect.textContent = '';
+
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = translatePhrase('預設風格 (OSMARENDER)');
+    this._offlineMapThemeSelect.appendChild(defaultOpt);
+
+    sorted.forEach((theme) => {
+      if (!theme?.id) return;
+      const opt = document.createElement('option');
+      opt.value = theme.id;
+      opt.textContent = theme.name || theme.filename || theme.id;
+      this._offlineMapThemeSelect.appendChild(opt);
+    });
+
+    this._offlineMapThemeSelect.value = activeThemeId && sorted.some((t) => t.id === activeThemeId) ? activeThemeId : '';
+    this._offlineMapThemeSelect.disabled = !capabilities.supported && sorted.length === 0;
+    if (this._deleteOfflineMapThemeBtn) {
+      this._deleteOfflineMapThemeBtn.hidden = !this._offlineMapThemeSelect.value;
+    }
+  }
+
+  async _handleImportOfflineMapThemeClick() {
+    if (!platform.supportsOfflineMapImport?.()) {
+      this._notify('離線底圖匯入僅支援 App 版', 'warning');
+      return;
+    }
+    if (this._importOfflineMapThemeBtn) this._importOfflineMapThemeBtn.disabled = true;
+    let task = null;
+    try {
+      const nativeTheme = await platform.importOfflineMapTheme();
+      if (nativeTheme?.cancelled) return;
+      task = this._beginProgress({
+        title: '匯入主題風格', detail: '註冊主題風格...', lockScope: 'none',
+      });
+      const theme = await addOfflineMapTheme({
+        ...nativeTheme,
+        platform: nativeTheme?.platform || platform.getPlatform?.() || platform.name,
+      });
+      if (!theme) throw new Error('不支援的主題風格格式');
+      await setActiveOfflineMapTheme(theme.id);
+      document.dispatchEvent(new CustomEvent('mapping-elf:offline-map-theme-changed', {
+        detail: { theme },
+      }));
+      this._notify(`${translatePhrase('已匯入主題風格')}：${theme.name}`, 'success');
+    } catch (err) {
+      console.error('Offline map theme import failed:', err);
+      this._notify(err.message || '離線底圖主題匯入失敗', 'error');
+    } finally {
+      task?.end();
+      await this.updateOfflineMapSourceInfo();
+    }
+  }
+
+  async _handleOfflineMapThemeChange() {
+    const themeId = this._offlineMapThemeSelect?.value || '';
+    const activeTheme = await setActiveOfflineMapTheme(themeId);
+    if (this._deleteOfflineMapThemeBtn) {
+      this._deleteOfflineMapThemeBtn.hidden = !activeTheme;
+    }
+    document.dispatchEvent(new CustomEvent('mapping-elf:offline-map-theme-changed', {
+      detail: { theme: activeTheme || null },
+    }));
+  }
+
+  async _handleDeleteOfflineMapThemeClick() {
+    const themeId = this._offlineMapThemeSelect?.value || '';
+    if (!themeId) return;
+    if (this._deleteOfflineMapThemeBtn) this._deleteOfflineMapThemeBtn.disabled = true;
+    try {
+      const index = await readOfflineMapSourceIndex();
+      const theme = index.themes?.[themeId];
+      if (theme?.storage?.dirPath || theme?.storage?.relativeDirPath) {
+        await platform.deleteOfflineMapTheme?.(theme.storage);
+      }
+      await removeOfflineMapTheme(themeId);
+      document.dispatchEvent(new CustomEvent('mapping-elf:offline-map-theme-changed', {
+        detail: { theme: null },
+      }));
+      await this.updateOfflineMapSourceInfo();
+      this._notify(translatePhrase('已移除主題風格'), 'success');
+    } catch (err) {
+      console.error('Offline map theme delete failed:', err);
+      this._notify(err.message || '移除主題風格失敗', 'error');
+    } finally {
+      if (this._deleteOfflineMapThemeBtn) this._deleteOfflineMapThemeBtn.disabled = false;
+    }
   }
 
   _handleOfflineMapDownloadClick(event) {
@@ -228,9 +382,113 @@ export class OfflineManager {
     }
   }
 
+  _handleOfflineRoutingDownloadClick(event) {
+    const button = event.target.closest?.('[data-offline-routing-download]');
+    if (!button) return;
+    const url = OFFLINE_ROUTING_DOWNLOAD_URLS[button.dataset.offlineRoutingDownload];
+    if (!url) return;
+    try {
+      platform.openExternalUrl(url);
+    } catch (err) {
+      console.warn('Offline routing download link open failed:', err);
+      this._notify('開啟下載頁面失敗', 'error');
+    }
+  }
+
+  async _handleImportOfflineRoutingClick() {
+    if (!platform.supportsOfflineRouting?.()) {
+      this._notify('離線導航路網僅支援 Android App', 'warning');
+      return;
+    }
+    if (this._importOfflineRoutingBtn) this._importOfflineRoutingBtn.disabled = true;
+    let task = null;
+    try {
+      const nativeSeg = await platform.importOfflineRoutingSegment();
+      if (nativeSeg?.cancelled) return;
+      task = this._beginProgress({
+        title: '匯入路網', detail: '註冊離線路網...', lockScope: 'none',
+      });
+      const segment = await addOfflineRoutingSegment({
+        ...nativeSeg,
+        platform: nativeSeg?.platform || platform.getPlatform?.() || platform.name,
+      });
+      if (!segment) throw new Error('離線路網匯入失敗');
+      this._notify(`${translatePhrase('已匯入離線路網')}：${segment.filename}`, 'success');
+    } catch (err) {
+      console.error('Offline routing segment import failed:', err);
+      this._notify(err.message || '離線路網匯入失敗', 'error');
+    } finally {
+      task?.end();
+      await this.updateOfflineMapSourceInfo();
+    }
+  }
+
+  async _handleOfflineRoutingListClick(event) {
+    const button = event.target.closest?.('[data-delete-offline-routing-id]');
+    if (!button) return;
+    const segId = button.dataset.deleteOfflineRoutingId;
+    if (!segId) return;
+    button.disabled = true;
+    try {
+      const index = await readOfflineMapSourceIndex();
+      const seg = index.routingSegments?.[segId];
+      if (seg?.storage?.storedPath || seg?.storage?.relativePath) {
+        await platform.deleteOfflineRoutingSegment?.(seg.storage);
+      }
+      await removeOfflineRoutingSegment(segId);
+      await this.updateOfflineMapSourceInfo();
+      this._notify('已移除離線路網', 'success');
+    } catch (err) {
+      console.error('Offline routing segment delete failed:', err);
+      this._notify('移除離線路網失敗', 'error');
+      button.disabled = false;
+    }
+  }
+
+  _renderOfflineRoutingSegments(segments = [], capabilities = {}) {
+    const routingSupported = capabilities.supported === true && capabilities.offlineRouting === true;
+    const sorted = [...segments].sort((a, b) => String(a.tileName || '').localeCompare(String(b.tileName || '')));
+    if (this._offlineRoutingList) {
+      this._offlineRoutingList.textContent = '';
+      if (sorted.length === 0) {
+        this._offlineRoutingList.appendChild(this._createEmptyPackMessage(
+          routingSupported ? '尚無離線導航路網' : '離線導航路網僅支援 Android App'
+        ));
+      } else {
+        sorted.forEach((seg) => {
+          const item = document.createElement('div');
+          item.className = 'offline-pack-item offline-routing-segment-item';
+          item.dataset.offlineRoutingId = seg.id || '';
+          const content = document.createElement('div');
+          content.className = 'offline-pack-content';
+          const title = document.createElement('div');
+          title.className = 'offline-pack-title';
+          title.textContent = seg.filename || seg.tileName || seg.id;
+          const meta = document.createElement('div');
+          meta.className = 'offline-pack-meta';
+          const parts = ['BRouter .rd5', this._formatByteSize(seg.sizeBytes), this._formatPackDate(seg.createdAt)].filter(Boolean);
+          meta.textContent = parts.join(' · ');
+          content.append(title, meta);
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'icon-btn offline-pack-delete';
+          delBtn.dataset.deleteOfflineRoutingId = seg.id || '';
+          delBtn.title = translatePhrase('移除此離線路網');
+          delBtn.setAttribute('aria-label', translatePhrase('移除此離線路網'));
+          delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM8 9h8v10H8V9zm7.5-5l-1-1h-5l-1 1H5v2h14V4h-3.5z" fill="currentColor"/></svg>';
+          item.append(content, delBtn);
+          this._offlineRoutingList.appendChild(item);
+        });
+      }
+    }
+    document.dispatchEvent(new CustomEvent('mapping-elf:offline-routing-segments-changed', {
+      detail: { segments: sorted, supported: routingSupported },
+    }));
+  }
+
   async _handleImportOfflineMapClick() {
     if (!platform.supportsOfflineMapImport?.()) {
-      this._notify('離線底圖匯入僅支援 Android App', 'warning');
+      this._notify('離線底圖匯入僅支援 App 版', 'warning');
       return;
     }
 
@@ -329,7 +587,7 @@ export class OfflineManager {
     sortedPacks.forEach((pack) => this._packList.appendChild(this._createPackItem(pack, cachedUrls)));
   }
 
-  _renderOfflineMapSources(sources, capabilities = {}) {
+  _renderOfflineMapSources(sources, capabilities = {}, activeTheme = null) {
     if (!this._offlineMapSourceList) return;
     this._offlineMapSourceList.textContent = '';
     const sortedSources = [...sources].sort((a, b) => {
@@ -343,12 +601,16 @@ export class OfflineManager {
         ? '尚無離線底圖來源'
         : 'Web 版不支援魯地圖離線底圖匯入';
       this._offlineMapSourceList.appendChild(this._createEmptyPackMessage(message));
-      return;
+    } else {
+      sortedSources.forEach((source) => {
+        this._offlineMapSourceList.appendChild(this._createOfflineMapSourceItem(source, capabilities));
+      });
     }
 
-    sortedSources.forEach((source) => {
-      this._offlineMapSourceList.appendChild(this._createOfflineMapSourceItem(source, capabilities));
-    });
+    const renderableSources = sortedSources.filter((s) => this._isOfflineMapSourceRenderable(s, capabilities));
+    document.dispatchEvent(new CustomEvent('mapping-elf:offline-map-sources-changed', {
+      detail: { sources: renderableSources, activeTheme },
+    }));
   }
 
   _createEmptyPackMessage(message) {
@@ -501,7 +763,7 @@ export class OfflineManager {
 
   _formatOfflineMapSourceMeta(source) {
     const parts = [
-      this._offlineMapFormatLabel(source.format),
+      this._offlineMapFormatLabel(source.format, source),
       this._formatByteSize(source.file?.sizeBytes),
       this._formatPackDate(source.createdAt),
       this._offlineMapRendererStatusLabel(source.rendererStatus),
@@ -511,7 +773,10 @@ export class OfflineManager {
     return parts.join(' · ');
   }
 
-  _offlineMapFormatLabel(format) {
+  _offlineMapFormatLabel(format, source = null) {
+    if (format === 'mbtiles' && String(source?.tileMimeType || '').toLowerCase().includes('protobuf')) {
+      return 'MBTiles (MVT)';
+    }
     const labels = {
       mapsforge: 'Mapsforge .map',
       mbtiles: 'MBTiles',

@@ -126,6 +126,9 @@ const PHRASES = {
   '匯入': { en: 'Import', ja: 'インポート', ko: '가져오기', fr: 'Importer', de: 'Importieren', es: 'Importar', it: 'Importa' },
   '重置': { en: 'Reset', ja: 'リセット', ko: '재설정', fr: 'Réinitialiser', de: 'Zurücksetzen', es: 'Restablecer', it: 'Ripristina' },
   '切換深淺色': { en: 'Toggle theme', ja: 'テーマ切替', ko: '테마 전환', fr: 'Changer de thème', de: 'Design wechseln', es: 'Cambiar tema', it: 'Cambia tema' },
+  '切換左右手介面': { en: 'Switch left/right-handed layout', ja: '利き手レイアウト切替', ko: '왼손/오른손 UI 전환', fr: 'Changer la disposition gaucher/droitier', de: 'Links-/Rechtshänder-Layout wechseln', es: 'Cambiar diseño zurdo/diestro', it: 'Cambia layout mancino/destrorso' },
+  '右手版': { en: 'Right-handed', ja: '右手モード', ko: '오른손 모드', fr: 'Mode droitier', de: 'Rechtshänder', es: 'Diestro', it: 'Destrorso' },
+  '左手版': { en: 'Left-handed', ja: '左手モード', ko: '왼손 모드', fr: 'Mode gaucher', de: 'Linkshänder', es: 'Zurdo', it: 'Mancino' },
   '設置面板': { en: 'Settings panel', ja: '設定パネル', ko: '설정 패널', fr: 'Panneau de réglages', de: 'Einstellungsbereich', es: 'Panel de ajustes', it: 'Pannello impostazioni' },
   '回到軌跡': { en: 'Fit to route', ja: 'ルート全体へ', ko: '루트에 맞추기', fr: 'Recentrer sur l’itinéraire', de: 'Route einpassen', es: 'Ajustar a la ruta', it: 'Adatta al percorso' },
   '回到當前位置': { en: 'Go to current location', ja: '現在地へ', ko: '현재 위치로', fr: 'Aller à la position actuelle', de: 'Zum aktuellen Standort', es: 'Ir a ubicación actual', it: 'Vai alla posizione attuale' },
@@ -580,6 +583,21 @@ const PHRASES = {
   '拖曳至此刪除': { en: 'Drag here to delete', ja: 'ここへドラッグして削除', ko: '여기로 끌어 삭제', fr: 'Glisser ici pour supprimer', de: 'Zum Löschen hierher ziehen', es: 'Arrastra aquí para borrar', it: 'Trascina qui per eliminare' },
   '線上模式': { en: 'Online mode', ja: 'オンラインモード', ko: '온라인 모드', fr: 'Mode en ligne', de: 'Online-Modus', es: 'Modo en línea', it: 'Modalità online' },
   '離線模式': { en: 'Offline mode', ja: 'オフラインモード', ko: '오프라인 모드', fr: 'Mode hors ligne', de: 'Offline-Modus', es: 'Modo sin conexión', it: 'Modalità offline' },
+  '瀏覽防誤觸鎖定': { en: 'Browse lock (prevent accidental edits)', ja: '誤操作防止ロック（閲覧専用）', ko: '오터치 방지 잠금 (탐색 전용)', fr: 'Verrouillage de navigation', de: 'Ansichtssperre (versehentliche Änderungen verhindern)', es: 'Bloqueo de navegación (evitar toques accidentales)', it: 'Blocco navigazione (evita tocchi accidentali)' },
+  '解除防誤觸鎖定': { en: 'Unlock browse mode', ja: '誤操作防止ロックを解除', ko: '오터치 방지 잠금 해제', fr: 'Déverrouiller la navigation', de: 'Ansichtssperre aufheben', es: 'Desbloquear navegación', it: 'Sblocca navigazione' },
+  '已開啟防誤觸鎖定（僅供瀏覽地圖）': { en: 'Browse lock enabled (pan & zoom only)', ja: '誤操作防止ロックを有効化（地図の閲覧のみ）', ko: '오터치 방지 잠금이 켜졌습니다 (지도 탐색 전용)', fr: 'Verrouillage activé (navigation seule)', de: 'Ansichtssperre aktiviert (nur Verschieben/Zoomen)', es: 'Bloqueo activado (solo explorar el mapa)', it: 'Blocco attivato (solo esplorazione mappa)' },
+  '已解除防誤觸鎖定': { en: 'Browse lock disabled', ja: '誤操作防止ロックを解除しました', ko: '오터치 방지 잠금이 해제되었습니다', fr: 'Verrouillage désactivé', de: 'Ansichtssperre aufgehoben', es: 'Bloqueo desactivado', it: 'Blocco disattivato' },
+  '防誤觸鎖定中，請先點左側鎖定鈕解除': { en: 'Browse lock is on — tap the lock button to edit', ja: 'ロック中です。左のロックボタンで解除してください', ko: '잠금 상태입니다. 왼쪽 잠금 버튼으로 해제하세요', fr: 'Verrouillé — touchez le cadenas à gauche pour modifier', de: 'Gesperrt — zum Bearbeiten links auf das Schloss tippen', es: 'Bloqueado — pulsa el candado izquierdo para editar', it: 'Bloccato — tocca il lucchetto a sinistra per modificare' },
+  'GPS 定位／持續跟隨': { en: 'GPS locate / follow mode', ja: 'GPS 現在地／追従モード', ko: 'GPS 위치 / 추적 모드', fr: 'GPS localiser / suivre', de: 'GPS-Ortung / Verfolgen', es: 'GPS ubicar / seguir', it: 'GPS posizione / segui' },
+  'GPS 持續跟隨中（點擊停止）': { en: 'GPS following (tap to stop)', ja: 'GPS 追従中（タップして停止）', ko: 'GPS 추적 중 (탭하여 중지)', fr: 'Suivi GPS actif (toucher pour arrêter)', de: 'GPS-Verfolgung aktiv (tippen zum Stoppen)', es: 'Seguimiento GPS activo (toca para detener)', it: 'Monitoraggio GPS attivo (tocca per fermare)' },
+  'GPS 定位中（點擊恢復跟隨）': { en: 'GPS active (tap to re-center & follow)', ja: 'GPS 測位中（タップして追従を再開）', ko: 'GPS 활성 (탭하여 다시 따라가기)', fr: 'GPS actif (toucher pour recentrer et suivre)', de: 'GPS aktiv (tippen zum Zentrieren & Verfolgen)', es: 'GPS activo (toca para centrar y seguir)', it: 'GPS attivo (tocca per ricentrare e seguire)' },
+  '已開啟 GPS 持續跟隨': { en: 'GPS follow enabled', ja: 'GPS 追従を開始しました', ko: 'GPS 추적이 시작되었습니다', fr: 'Suivi GPS activé', de: 'GPS-Verfolgung aktiviert', es: 'Seguimiento GPS activado', it: 'Monitoraggio GPS attivato' },
+  '已恢復 GPS 持續跟隨': { en: 'Resumed GPS follow', ja: 'GPS 追従を再開しました', ko: 'GPS 추적을 재개했습니다', fr: 'Suivi GPS repris', de: 'GPS-Verfolgung fortgesetzt', es: 'Seguimiento GPS reanudado', it: 'Monitoraggio GPS ripreso' },
+  '已停止 GPS 持續跟隨': { en: 'GPS follow stopped', ja: 'GPS 追従を停止しました', ko: 'GPS 추적이 중지되었습니다', fr: 'Suivi GPS arrêté', de: 'GPS-Verfolgung gestoppt', es: 'Seguimiento GPS detenido', it: 'Monitoraggio GPS interrotto' },
+  '開啟離線地圖管理': { en: 'Open offline map manager', ja: 'オフライン地図管理を開く', ko: '오프라인 지도 관리 열기', fr: 'Ouvrir le gestionnaire hors ligne', de: 'Offline-Kartenverwaltung öffnen', es: 'Abrir gestor de mapas sin conexión', it: 'Apri gestione mappe offline' },
+  '離線': { en: 'Offline', ja: 'オフライン', ko: '오프라인', fr: 'Hors ligne', de: 'Offline', es: 'Sin conexión', it: 'Offline' },
+  '離線 · 已快取圖磚': { en: 'Offline · Cached tiles', ja: 'オフライン・キャッシュ済', ko: '오프라인 · 캐시됨', fr: 'Hors ligne · Tuiles en cache', de: 'Offline · Gecachte Kacheln', es: 'Sin conexión · Teselas en caché', it: 'Offline · Tile in cache' },
+  '離線 · 無快取': { en: 'Offline · No cache', ja: 'オフライン・キャッシュなし', ko: '오프라인 · 캐시 없음', fr: 'Hors ligne · Sans cache', de: 'Offline · Kein Cache', es: 'Sin conexión · Sin caché', it: 'Offline · Nessuna cache' },
   '離線圖磚': { en: 'Offline tiles', ja: 'オフラインタイル', ko: '오프라인 타일', fr: 'Tuiles hors ligne', de: 'Offline-Kacheln', es: 'Teselas offline', it: 'Tile offline' },
   '離線圖磚包': { en: 'Offline tile pack', ja: 'オフラインタイルパック', ko: '오프라인 타일 팩', fr: 'Pack de tuiles hors ligne', de: 'Offline-Kachelpaket', es: 'Paquete de teselas offline', it: 'Pacchetto tile offline' },
   '尚無離線圖磚包': { en: 'No offline tile packs yet', ja: 'オフラインタイルパックはまだありません', ko: '아직 오프라인 타일 팩이 없습니다', fr: 'Aucun pack de tuiles hors ligne', de: 'Noch keine Offline-Kachelpakete', es: 'Aún no hay paquetes de teselas offline', it: 'Nessun pacchetto tile offline' },
@@ -599,6 +617,30 @@ const PHRASES = {
   '快取瓦片：不支援': { en: 'Cached tiles: not supported', ja: 'キャッシュタイル：非対応', ko: '캐시 타일: 지원 안 됨', fr: 'Tuiles en cache : non pris en charge', de: 'Gecachte Kacheln: nicht unterstützt', es: 'Teselas en caché: no compatible', it: 'Tile in cache: non supportato' },
   '快取瓦片：0 個': { en: 'Cached tiles: 0', ja: 'キャッシュタイル：0', ko: '캐시 타일: 0개', fr: 'Tuiles en cache : 0', de: 'Gecachte Kacheln: 0', es: 'Teselas en caché: 0', it: 'Tile in cache: 0' },
   '取得離線底圖': { en: 'Get offline base maps', ja: 'オフライン地図を入手', ko: '오프라인 지도 받기', fr: 'Obtenir des cartes hors ligne', de: 'Offline-Karten holen', es: 'Obtener mapas offline', it: 'Ottieni mappe offline' },
+  '離線底圖': { en: 'Offline map', ja: 'オフライン地図', ko: '오프라인 지도', fr: 'Carte hors ligne', de: 'Offline-Karte', es: 'Mapa sin conexión', it: 'Mappa offline' },
+  '離線底圖匯入僅支援 App 版': { en: 'Offline base map import is only supported in the App', ja: 'オフライン背景地図の読み込みはアプリ版のみ対応しています', ko: '오프라인 배경 지도 가져오기는 앱 버전에서만 지원됩니다', fr: 'L’import de fond de carte hors ligne est uniquement pris en charge dans l’app', de: 'Der Import von Offline-Basiskarten wird nur in der App unterstützt', es: 'La importación de mapas base offline solo está disponible en la app', it: 'L’importazione delle mappe base offline è supportata solo nell’app' },
+  '離線底圖主題僅支援 Android App': { en: 'Offline map render themes are only supported on Android App', ja: 'オフライン地図テーマは Android アプリ版のみ対応しています', ko: '오프라인 지도 테마는 Android 앱 버전에서만 지원됩니다', fr: 'Les thèmes de carte hors ligne sont uniquement pris en charge sur l’app Android', de: 'Offline-Kartenthemes werden nur in der Android-App unterstützt', es: 'Los temas de mapa offline solo están disponibles en la app Android', it: 'I temi mappa offline sono supportati solo nell’app Android' },
+  '匯入主題': { en: 'Import theme', ja: 'テーマを読み込む', ko: '테마 가져오기', fr: 'Importer le thème', de: 'Theme importieren', es: 'Importar tema', it: 'Importa tema' },
+  '匯入魯地圖主題風格 (.xml / .zip)': { en: 'Import Mapsforge / Rudy Map render theme (.xml / .zip)', ja: 'Mapsforge / Rudy Map テーマを読み込む (.xml / .zip)', ko: 'Mapsforge / Rudy Map 테마 가져오기 (.xml / .zip)', fr: 'Importer un thème Mapsforge / Rudy Map (.xml / .zip)', de: 'Mapsforge-/Rudy-Map-Theme importieren (.xml / .zip)', es: 'Importar tema Mapsforge / Rudy Map (.xml / .zip)', it: 'Importa tema Mapsforge / Rudy Map (.xml / .zip)' },
+  '離線底圖主題風格': { en: 'Offline map render theme', ja: 'オフライン地図テーマ', ko: '오프라인 지도 테마', fr: 'Thème de carte hors ligne', de: 'Offline-Kartentheme', es: 'Tema de mapa offline', it: 'Tema mappa offline' },
+  '預設風格 (OSMARENDER)': { en: 'Default theme (OSMARENDER)', ja: 'デフォルトテーマ (OSMARENDER)', ko: '기본 테마 (OSMARENDER)', fr: 'Thème par défaut (OSMARENDER)', de: 'Standard-Theme (OSMARENDER)', es: 'Tema predeterminado (OSMARENDER)', it: 'Tema predefinito (OSMARENDER)' },
+  '移除此主題風格': { en: 'Remove this theme', ja: 'このテーマを削除', ko: '이 테마 삭제', fr: 'Supprimer ce thème', de: 'Dieses Theme entfernen', es: 'Eliminar este tema', it: 'Rimuovi questo tema' },
+  '匯入主題風格': { en: 'Importing render theme', ja: 'テーマを読み込み中', ko: '테마 가져오는 중', fr: 'Import du thème', de: 'Theme wird importiert', es: 'Importando tema', it: 'Importazione tema' },
+  '已匯入主題風格': { en: 'Render theme imported', ja: 'テーマを読み込みました', ko: '테마를 가져왔습니다', fr: 'Thème importé', de: 'Theme importiert', es: 'Tema importado', it: 'Tema importato' },
+  '已移除主題風格': { en: 'Render theme removed', ja: 'テーマを削除しました', ko: '테마를 삭제했습니다', fr: 'Thème supprimé', de: 'Theme entfernt', es: 'Tema eliminado', it: 'Tema rimosso' },
+  '離線導航路網': { en: 'Offline routing data', ja: 'オフライン経路データ', ko: '오프라인 경로 데이터', fr: 'Données de routage hors ligne', de: 'Offline-Routingdaten', es: 'Datos de ruta offline', it: 'Dati percorso offline' },
+  '離線導航路網僅支援 Android App': { en: 'Offline routing is Android App only', ja: 'オフライン経路探索は Android 版のみ対応', ko: '오프라인 경로는 Android 앱만 지원', fr: 'Routage hors ligne : Android uniquement', de: 'Offline-Routing nur in Android-App', es: 'Ruta offline solo en app Android', it: 'Percorsi offline solo su Android' },
+  '匯入路網': { en: 'Import .rd5', ja: '経路読込', ko: '경로 가져오기', fr: 'Importer .rd5', de: '.rd5 import.', es: 'Importar .rd5', it: 'Importa .rd5' },
+  '匯入 BRouter .rd5 離線路網': { en: 'Import BRouter .rd5 segment', ja: 'BRouter .rd5 を読み込む', ko: 'BRouter .rd5 가져오기', fr: 'Importer segment BRouter .rd5', de: 'BRouter-.rd5 importieren', es: 'Importar BRouter .rd5', it: 'Importa BRouter .rd5' },
+  '尚無離線導航路網': { en: 'No offline routing segments', ja: 'オフライン経路データなし', ko: '오프라인 경로 데이터 없음', fr: 'Aucun segment hors ligne', de: 'Keine Offline-Segmente', es: 'Sin segmentos offline', it: 'Nessun segmento offline' },
+  '已匯入離線路網': { en: 'Routing segment imported', ja: '経路データを読み込みました', ko: '경로 데이터 가져옴', fr: 'Segment importé', de: 'Segment importiert', es: 'Segmento importado', it: 'Segmento importato' },
+  '離線路網匯入失敗': { en: 'Routing segment import failed', ja: '経路データ読込失敗', ko: '경로 데이터 가져오기 실패', fr: 'Échec d’import du segment', de: 'Segment-Import fehlgeschlagen', es: 'Error al importar segmento', it: 'Importazione segmento fallita' },
+  '已移除離線路網': { en: 'Routing segment removed', ja: '経路データを削除しました', ko: '경로 데이터 삭제됨', fr: 'Segment supprimé', de: 'Segment entfernt', es: 'Segmento eliminado', it: 'Segmento rimosso' },
+  '移除離線路網失敗': { en: 'Failed to remove segment', ja: '経路データ削除失敗', ko: '경로 데이터 삭제 실패', fr: 'Échec de suppression', de: 'Löschen fehlgeschlagen', es: 'Error al eliminar', it: 'Rimozione fallita' },
+  '移除此離線路網': { en: 'Remove routing segment', ja: 'この経路データを削除', ko: '이 경로 데이터 삭제', fr: 'Supprimer ce segment', de: 'Segment entfernen', es: 'Eliminar segmento', it: 'Rimuovi segmento' },
+  'BRouter 路網': { en: 'BRouter data', ja: 'BRouter データ', ko: 'BRouter 데이터', fr: 'BRouter', de: 'BRouter-Daten', es: 'BRouter', it: 'BRouter' },
+  '下載 BRouter .rd5 離線路網檔': { en: 'Download BRouter .rd5 files', ja: 'BRouter .rd5 を取得', ko: 'BRouter .rd5 다운로드', fr: 'Télécharger BRouter .rd5', de: 'BRouter-.rd5 laden', es: 'Descargar BRouter .rd5', it: 'Scarica BRouter .rd5' },
+  '台灣 E120_N20/N25': { en: 'Taiwan E120_N20/N25', ja: '台湾 E120_N20/N25', ko: '대만 E120_N20/N25', fr: 'Taïwan E120_N20/N25', de: 'Taiwan E120_N20/N25', es: 'Taiwán E120_N20/N25', it: 'Taiwan E120_N20/N25' },
   '下載 .map 圖資後,用下方「匯入底圖」載入': { en: 'After downloading a .map file, load it with "Import base map" below', ja: '.map ファイルをダウンロード後、下の「地図をインポート」で読み込みます', ko: '.map 파일을 내려받은 뒤 아래 "베이스맵 가져오기"로 불러오세요', fr: 'Après avoir téléchargé un fichier .map, chargez-le avec « Importer la carte » ci-dessous', de: 'Nach dem Download einer .map-Datei unten mit „Karte importieren“ laden', es: 'Tras descargar un archivo .map, cárgalo con "Importar mapa base" abajo', it: 'Dopo aver scaricato un file .map, caricalo con "Importa mappa" qui sotto' },
   '魯地圖': { en: 'Rudy Map', ja: 'Rudy Map', ko: 'Rudy Map', fr: 'Rudy Map', de: 'Rudy Map', es: 'Rudy Map', it: 'Rudy Map' },
   '台灣': { en: 'Taiwan', ja: '台湾', ko: '대만', fr: 'Taïwan', de: 'Taiwan', es: 'Taiwán', it: 'Taiwan' },
@@ -986,8 +1028,8 @@ export function initI18n(options = {}) {
 
 function installLanguageSelect() {
   if (document.getElementById('language-select')) return;
-  const toolbarRight = document.querySelector('.toolbar-right');
-  if (!toolbarRight) return;
+  const host = document.querySelector('.side-panel-header-actions') || document.querySelector('.toolbar-right');
+  if (!host) return;
   const label = document.createElement('label');
   label.className = 'language-switcher';
   label.title = t('語言');
@@ -1001,7 +1043,12 @@ function installLanguageSelect() {
   });
   select.value = currentLanguage;
   select.addEventListener('change', () => setLanguage(select.value));
-  toolbarRight.prepend(label);
+  const instructionsBtn = host.querySelector('#btn-open-instructions');
+  if (instructionsBtn) {
+    host.insertBefore(label, instructionsBtn);
+  } else {
+    host.prepend(label);
+  }
 }
 
 function updateLanguageSelect() {

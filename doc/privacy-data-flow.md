@@ -1,7 +1,7 @@
 # Mapping Elf Privacy Data Flow
 
 Created: 2026-05-18
-Reviewed: 2026-05-20
+Reviewed: 2026-12-26
 
 > Management note: privacy data-flow facts stay here, but release status, disclosure blockers, and next actions are centralized in [`../TODO.md`](../TODO.md).
 
@@ -24,17 +24,18 @@ This is a pre-app privacy inventory for future privacy policy, Google Play Data 
 | Elevation lookup | Sampled route coordinates | Open-Meteo Elevation API `https://api.open-meteo.com/v1/elevation` | Elevation profile and ascent/descent | Imported tracks with embedded elevation can avoid this lookup. |
 | Weather lookup | Coordinate, date, hour | Open-Meteo Forecast/Archive APIs | Weather table and weather cards | Uses route/weather-point coordinates and selected dates. |
 | Reverse geocoding | Coordinate | Nominatim `https://nominatim.openstreetmap.org` | Place names for waypoints/search | Results may be cached locally. |
-| Overpass lookup | Coordinate area query | Overpass API `https://overpass-api.de/api/interpreter` | Nearby feature/name lookup | Used as geocoding fallback/enrichment. |
+| Overpass lookup | Coordinate area query | Overpass API `https://overpass-api.de/api/interpreter` | Nearby feature/name lookup and shape-to-route road graph extraction | Used as geocoding fallback/enrichment and when generating shape-based routes. |
 | Keyword search | Search query text and optional country code | Nominatim | Search results | Query text may include user-entered place names or coordinates. |
 | Windy link open | Coordinate, date/hour/layer/model in URL | Windy `https://www.windy.com` | External weather view | User explicitly opens the link. |
 | Map tile display | Viewport tile coordinates/URLs for selected layer | CARTO, OpenTopoMap, or Esri tile servers | Show the selected map layer | Tile URLs imply viewed map area and zoom level. |
 | Offline tile download | Tile coordinates/URLs for selected layer | Provider tile servers, only if an allow-listed provider is enabled | Cache map tiles into `.melmap` packs | Disabled for bundled public raster providers as of 2026-05-20 pending provider approval. Tile URLs imply map area and zoom range. |
-| External profile/about links | Browser request metadata | GitHub, LinkedIn, demo site, Google Forms | About/contact links | User explicitly opens external links. |
+| External profile/about & offline-resource links | Browser request metadata | GitHub, LinkedIn, demo site, Google Forms, Rudymap/BRouter download sites | About/contact links and optional user-initiated offline map/routing file downloads | User explicitly opens external links. |
 
 ## Data Stored Locally
 
 - `localStorage` stores route preferences, route sessions, weather cache/cells, pace settings/calibration, layout state, theme, favorites, and short-lived import bridges. See `doc/state-contract.md`.
 - Cache Storage `mapping-elf-tiles` stores map tiles for offline use.
+- App-private `offline_maps/` storage (Android/iOS, excluded from OS cloud backup) stores user-imported Mapsforge `.map`, MBTiles `.mbtiles`, render themes (`.xml`/`.zip`), and BRouter `.rd5` routing segments (Android). These files stay on-device and are never uploaded or embedded into `.melmap` exports.
 - `.melmap` files can contain `manifest.json`, optional `route.gpx`, optional `state.json`, and optional cached tiles.
 - GPX/KML exports can include coordinates, waypoint labels, elevation, selected date/time, cached weather values, and Windy URLs.
 

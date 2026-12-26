@@ -40,9 +40,10 @@ Use this checklist after `npm run android:build:debug` or an iOS simulator/devic
 | Network status | Toggle device airplane mode or network | File-management status updates online/offline. |
 | Haptics | Long-press or drag waypoint interactions | Device vibration happens where supported; no error where unsupported. |
 | Offline tiles | Export/import tile-enabled `.melmap`, then disable network | Cached tiles remain usable for the exported area; tile pack delete and clear-all work. |
-| Offline basemap import | In Android App, open `我的最愛 > 離線包`, tap `匯入底圖`, choose a Lu map/Rudy map `.map` or an `.mbtiles` file | The file is copied into app-private storage, appears in `App 離線底圖來源`, shows format/size/checksum metadata, and can be removed. |
-| MBTiles display | Import a small raster `.mbtiles`, then tap the source's use button | Map switches to the native offline MBTiles layer and shows tiles without network. Vector MBTiles should be rejected as unsupported for display. |
-| Mapsforge display | Import a Lu map/Rudy map Mapsforge `.map` file, then tap the source's use button | Map switches to the native offline Mapsforge layer and renders tiles without network. |
+| Offline basemap import | In Android or iOS App, open `我的最愛 > 離線包`, tap `匯入底圖`, choose a Lu map/Rudy map `.map` or an `.mbtiles` file | The file is copied into app-private storage (iOS: `Application Support/offline_maps/`, excluded from backup), appears in `App 離線底圖來源`, shows format/size/checksum metadata, and can be removed. |
+| MBTiles display | Import a small raster `.mbtiles`, then tap the source's use button | Map switches to the native offline MBTiles layer and shows tiles without network on Android and iOS. Vector MBTiles should be rejected as unsupported for display. |
+| Mapsforge display | Import a Lu map/Rudy map Mapsforge `.map` file, then tap the source's use button | Android switches to the native offline Mapsforge layer and renders tiles without network. iOS currently keeps `.map` marked `待接原生渲染` (`pending-native-renderer`) with theme import disabled. |
+| Offline routing (`.rd5`) | In Android App, open `我的最愛 > 離線包`, tap `匯入路網`, select e.g. `E120_N20.rd5` / `E120_N25.rd5`, enable airplane mode, and place waypoints | `.rd5` segments copy into `offline_routing_segments/`, appear in `離線導航路網`, and routing succeeds offline across hiking/walking/cycling/motorcycle/driving with inline elevations (zero network dependency). Deleting a segment removes both file and index entry. |
 | Web basemap guard | In a web build, open `我的最愛 > 離線包` | `匯入底圖` stays disabled and the list explains that web import is unsupported. |
 | OS backup | Check Android app backup settings where visible | Mapping Elf should not offer OS cloud backup for local route/cache data. |
 

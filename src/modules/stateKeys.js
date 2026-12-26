@@ -58,6 +58,7 @@ const PREFERENCE_STATE_KEYS = [
   'mappingElf_windyLayer',
   'mappingElf_windyModel',
   'mappingElf_theme',
+  'mappingElf_handedness',
   'mappingElf_shapeRouteDistanceKm',
   'mappingElf_shapeRouteAngleTolDeg',
   'mappingElf_shapeRouteTrimSpurs',
@@ -85,6 +86,7 @@ const LAYOUT_STATE_KEYS = [
 
 const SESSION_STATE_KEYS = [
   'mappingElf_pendingGpx',
+  'mappingElf_browseLock',
 ];
 
 const USER_COLLECTION_KEYS = [

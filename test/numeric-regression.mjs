@@ -194,6 +194,8 @@ assert.equal(new Set(RESET_STATE_KEYS).size, RESET_STATE_KEYS.length);
   'mappingElf_theme',
 ].forEach((key) => assert.ok(MELMAP_STATE_KEYS.includes(key), `${key} should export with .melmap state`));
 assert.ok(RESET_STATE_KEYS.includes('mappingElf_pendingGpx'));
+assert.ok(RESET_STATE_KEYS.includes('mappingElf_browseLock'));
+assert.ok(!MELMAP_STATE_KEYS.includes('mappingElf_browseLock'));
 assert.ok(RESET_STATE_KEYS.includes('mappingElf_waypoints'));
 assert.ok(!MELMAP_STATE_KEYS.includes('mappingElf_waypoints'));
 assert.ok(!MELMAP_STATE_KEYS.includes('mappingElf_importedTrack'));

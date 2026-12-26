@@ -1,7 +1,7 @@
 # Store Listing Draft
 
 Created: 2026-05-19
-Last updated: 2026-05-19
+Last updated: 2026-12-26
 
 > Management note: listing copy and asset details stay here, but submission status, blockers, and next actions are centralized in [`../TODO.md`](../TODO.md).
 
@@ -37,7 +37,7 @@ Use map layers, weather cards, Windy links, and `.melmap` packs to keep route co
 Core features:
 
 - Import and export GPX, KML, and `.melmap` route packs.
-- Plan walking, cycling, driving, and hiking routes with elevation and pace estimates.
+- Plan walking, cycling, driving, and hiking routes with elevation and pace estimates, plus optional on-device offline Mapsforge/MBTiles maps and BRouter `.rd5` routing (Android).
 - Review route weather by waypoint and time.
 - Export and import `.melmap` route/state packs; tile export remains provider-gated until offline redistribution approval is confirmed.
 - Open external weather and support links in the system browser.
@@ -51,7 +51,7 @@ App 保留手機 Web 版的操作邏輯，並加上原生 App 的檔案匯入匯
 主要功能：
 
 - 匯入與匯出 GPX、KML、`.melmap`。
-- 規劃步行、騎行、開車與登山路線。
+- 規劃步行、騎行、開車與登山路線，並支援於 App 匯入離線 Mapsforge／MBTiles 底圖、魯地圖主題與 BRouter `.rd5` 離線算路（Android）。
 - 查看高度剖面、時間、配速與熱量估算。
 - 依 waypoint 與時間檢查天氣資訊。
 - 匯出/匯入 `.melmap` 路線與偏好地圖包；離線圖磚匯出採 provider gate。

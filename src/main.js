@@ -10,7 +10,7 @@ import { WeatherService } from './modules/weatherService.js';
 import { OfflineManager } from './modules/offlineManager.js';
 import { formatDistance, formatElevation, formatCoords, copyToClipboard, showNotification as rawShowNotification, debounce, haversineDistance, cumulativeDistances, totalDistance, interpolateRouteColor, interpolateReturnColor, interpolateRouteColorRgb, interpolateReturnColorRgb, tspOptimize, projectMileage } from './modules/utils.js';
 import { ACTIVITY_PROFILES, DEFAULT_PACE_PARAMS, computeCumulativeTimes, computeTripStats, computeFatigueSeries, formatDuration, formatDurationHHMM, defaultSpeed, computeCalibrationFromTracks, summarizeImportedTrackForCalibration } from './modules/paceEngine.js';
-import { applyTranslations, getLanguage, initI18n, LANGUAGES, setLanguage, translatePhrase, translateWeatherText, tWmo } from './modules/i18n.js';
+import { applyTranslations, getLanguage, initI18n, LANGUAGES, setLanguage, t, translatePhrase, translateWeatherText, tWmo } from './modules/i18n.js';
 import { RESET_STATE_KEYS } from './modules/stateKeys.js';
 import { estimateMapPackTiles } from './modules/tileEstimator.js';
 import { buildWeatherPointsFromState } from './modules/weatherPointBuilder.js';
@@ -749,6 +749,10 @@ class LazyElevationProfile {
     this.instance?.setWaypointMarkers(markers);
   }
 
+  refreshTheme() {
+    this.instance?.refreshTheme?.();
+  }
+
   _calcStats() {
     return this.instance?._calcStats() || {
       ascent: 0,
@@ -833,7 +837,9 @@ const LS_WINDY_MODEL_KEY = 'mappingElf_windyModel';
 const LS_WEATHER_TABLE_COLLAPSED_KEY = 'mappingElf_weatherTableCollapsed';
 const LS_PANEL_WIDTH_KEY = 'mappingElf_panelWidth';
 const LS_THEME_KEY = 'mappingElf_theme';
+const LS_HANDEDNESS_KEY = 'mappingElf_handedness';
 const LS_PENDING_GPX_KEY = 'mappingElf_pendingGpx';
+const LS_BROWSE_LOCK_KEY = 'mappingElf_browseLock';
 
 const ROUTE_MODE_DEFAULT_ACTIVITY = Object.freeze({
   walking: 'walking',
@@ -1329,6 +1335,12 @@ mapManager.onFrozenInteraction = () => {
   if (isRouteWeatherBusy()) showRouteWeatherBusyNotice();
   else showImportedTrackEditNotice();
 };
+mapManager.onBrowseLockedInteraction = () => {
+  showBrowseLockedNotice();
+};
+mapManager.onUserMapDrag = () => {
+  detachGpsFollowIfActive();
+};
 mapManager.onGpsFix = (lat, lng) => {
   lastGpsLatLng = [lat, lng];
 };
@@ -1523,7 +1535,12 @@ function _updateHistoryButtons() {
   // track disables them. (These buttons are no longer in the blunt disable selector,
   // so this is their single source of truth.)
   const frozen = !!importedTrackMode || (isRouteWeatherBusy() && !isDataLoadEditMode());
-  if (btnUndo) btnUndo.disabled = frozen || history.undo.length === 0;
+  const undoDisabled = frozen || history.undo.length === 0;
+  if (btnUndo) btnUndo.disabled = undoDisabled;
+  if (btnMapUndo) {
+    btnMapUndo.disabled = undoDisabled;
+    btnMapUndo.classList.toggle('hidden', undoDisabled);
+  }
   if (btnRedo) btnRedo.disabled = frozen || history.redo.length === 0;
 }
 
@@ -1840,6 +1857,10 @@ mapManager.onMapCursorAction = (action, lat, lng) => {
     return;
   }
   if (action === 'waypoint') {
+    if (browseLocked) {
+      showBrowseLockedNotice();
+      return;
+    }
     mapManager.addWaypoint(lat, lng);
     showNotification('已設為航點', 'success', 1200);
     return;
@@ -1859,6 +1880,7 @@ mapManager.onMapCursorAction = (action, lat, lng) => {
     return;
   }
   if (action === 'clear') {
+    stopGpsFollow({ silent: true });
     mapManager.clearMapCursor();
     _resetCursorCatchment();
     showNotification('已清除 GPS 游標', 'info', 1200);
@@ -1888,7 +1910,10 @@ const altCount = document.getElementById('alt-count');
 
 const btnTogglePanel = document.getElementById('btn-toggle-panel');
 const btnToggleTheme = document.getElementById('btn-toggle-theme');
+const btnToggleHandedness = document.getElementById('btn-toggle-handedness');
 const btnMyLocation = document.getElementById('btn-my-location');
+const btnBrowseLock = document.getElementById('btn-browse-lock');
+const mapOfflineBadge = document.getElementById('map-offline-badge');
 const btnExportGpx = document.getElementById('btn-export-gpx');
 const btnImportGpx = document.getElementById('btn-import-gpx');
 const btnPanelNarrow = document.getElementById('btn-panel-narrow');
@@ -1897,6 +1922,7 @@ const btnClearRoute = document.getElementById('btn-clear-route');
 const btnReplanRoute = document.getElementById('btn-replan-route');
 const btnReverseReplanRoute = document.getElementById('btn-reverse-replan-route');
 const btnUndo = document.getElementById('btn-undo');
+const btnMapUndo = document.getElementById('btn-map-undo');
 const btnRedo = document.getElementById('btn-redo');
 const btnResetDefaults = document.getElementById('btn-reset-defaults');
 const gpxFileInput = document.getElementById('gpx-file-input');
@@ -2657,6 +2683,7 @@ const tvIconSun = document.getElementById('tv-icon-sun');
 function updateThemeIcons() {
   const isLight = document.documentElement.classList.contains('light-theme');
   mapManager?.setTileTheme?.(isLight ? 'light' : 'dark');
+  elevationProfile?.refreshTheme?.();
   // Toolbar (homepage) + 3D viewer theme buttons share the same moon/sun pair.
   [[iconMoon, iconSun], [tvIconMoon, tvIconSun]].forEach(([moon, sun]) => {
     if (moon) moon.style.display = isLight ? 'none' : 'block';
@@ -2691,6 +2718,32 @@ function toggleAppTheme() {
 // 初始設定 Icon
 updateThemeIcons();
 btnToggleTheme?.addEventListener('click', toggleAppTheme);
+
+function updateHandednessUI(recalcCenter = true) {
+  const isLeft = document.documentElement.classList.contains('left-handed');
+  mapManager?.setHandedness?.(isLeft ? 'left' : 'right');
+  if (btnToggleHandedness) {
+    const modeLabel = t(isLeft ? '左手版' : '右手版');
+    const titleText = `${t('切換左右手介面')}（${modeLabel}）`;
+    btnToggleHandedness.setAttribute('aria-pressed', isLeft ? 'true' : 'false');
+    btnToggleHandedness.setAttribute('title', titleText);
+    btnToggleHandedness.setAttribute('aria-label', titleText);
+  }
+  if (recalcCenter) {
+    updateMapCenterVariables?.();
+  }
+}
+
+function toggleAppHandedness() {
+  const isLeft = document.documentElement.classList.toggle('left-handed');
+  try {
+    localStorage.setItem(LS_HANDEDNESS_KEY, isLeft ? 'left' : 'right');
+  } catch (_) { }
+  updateHandednessUI(true);
+}
+
+updateHandednessUI(false);
+btnToggleHandedness?.addEventListener('click', toggleAppHandedness);
 // The 3D viewer's day/night toggle is wired further down, after its element refs.
 
 btnTogglePanel.addEventListener('click', () => sidePanel.classList.toggle('open'));
@@ -4776,22 +4829,245 @@ document.getElementById('map').addEventListener('click', () => {
   }
 }, true);
 
-btnMyLocation.addEventListener('click', async () => {
+// =========== 瀏覽防誤觸鎖定 (Browse Lock) ===========
+let browseLocked = (() => {
+  try { return localStorage.getItem(LS_BROWSE_LOCK_KEY) === '1'; }
+  catch { return false; }
+})();
+let browseLockNoticeAt = 0;
+let browseLockAttentionTimer = null;
+
+function syncBrowseLockUi() {
+  if (typeof mapManager !== 'undefined' && mapManager) {
+    mapManager.setBrowseLocked(browseLocked);
+  }
+  document.body.classList.toggle('browse-locked', browseLocked);
+  if (btnBrowseLock) {
+    btnBrowseLock.setAttribute('aria-pressed', browseLocked ? 'true' : 'false');
+    const label = translatePhrase(browseLocked ? '解除防誤觸鎖定' : '瀏覽防誤觸鎖定');
+    btnBrowseLock.title = label;
+    btnBrowseLock.setAttribute('aria-label', label);
+  }
+}
+
+function setBrowseLocked(locked, { persist = true, notify = false } = {}) {
+  browseLocked = !!locked;
+  if (persist) {
+    try { localStorage.setItem(LS_BROWSE_LOCK_KEY, browseLocked ? '1' : '0'); }
+    catch (_) { }
+  }
+  syncBrowseLockUi();
+  platform.vibrate(browseLocked ? 25 : 15);
+  if (notify) {
+    showNotification(
+      browseLocked ? '已開啟防誤觸鎖定（僅供瀏覽地圖）' : '已解除防誤觸鎖定',
+      browseLocked ? 'info' : 'success',
+      1800,
+    );
+  }
+}
+
+function showBrowseLockedNotice() {
+  const now = Date.now();
+  if (btnBrowseLock) {
+    btnBrowseLock.classList.remove('is-attention');
+    // Force reflow so rapid taps replay the shake animation.
+    void btnBrowseLock.offsetWidth;
+    btnBrowseLock.classList.add('is-attention');
+    if (browseLockAttentionTimer) clearTimeout(browseLockAttentionTimer);
+    browseLockAttentionTimer = setTimeout(() => {
+      btnBrowseLock.classList.remove('is-attention');
+      browseLockAttentionTimer = null;
+    }, 500);
+  }
+  if (now - browseLockNoticeAt < 1500) return;
+  browseLockNoticeAt = now;
+  showNotification('防誤觸鎖定中，請先點左側鎖定鈕解除', 'warning', 2000);
+}
+
+btnBrowseLock?.addEventListener('click', () => {
+  setBrowseLocked(!browseLocked, { notify: true });
+});
+
+// =========== GPS 持續跟隨模式 (GPS Follow) ===========
+// 'off' | 'follow' | 'locate'
+let gpsFollowMode = 'off';
+let stopGpsWatch = null;
+let gpsFirstFixPending = false;
+let gpsInitialBusyTask = null;
+let gpsWatchSeq = 0;
+
+function syncGpsFollowUi() {
+  if (!btnMyLocation) return;
+  btnMyLocation.dataset.gpsMode = gpsFollowMode;
+  btnMyLocation.setAttribute('aria-pressed', gpsFollowMode !== 'off' ? 'true' : 'false');
+  const labelKey = gpsFollowMode === 'follow'
+    ? 'GPS 持續跟隨中（點擊停止）'
+    : gpsFollowMode === 'locate'
+      ? 'GPS 定位中（點擊恢復跟隨）'
+      : 'GPS 定位／持續跟隨';
+  const label = translatePhrase(labelKey);
+  btnMyLocation.title = label;
+  btnMyLocation.setAttribute('aria-label', label);
+}
+
+function endGpsInitialBusyTask() {
+  if (gpsInitialBusyTask) {
+    gpsInitialBusyTask.end();
+    gpsInitialBusyTask = null;
+  }
+}
+
+function stopGpsFollow({ silent = false } = {}) {
+  const wasActive = gpsFollowMode !== 'off' || stopGpsWatch !== null;
+  gpsWatchSeq += 1;
+  if (stopGpsWatch) {
+    try { stopGpsWatch(); } catch (_) { }
+    stopGpsWatch = null;
+  }
+  endGpsInitialBusyTask();
+  gpsFollowMode = 'off';
+  gpsFirstFixPending = false;
+  mapManager.setGpsTrackingVisual(false);
+  mapManager.clearGpsAccuracyCircle();
+  syncGpsFollowUi();
+  if (wasActive && !silent) {
+    showNotification('已停止 GPS 持續跟隨', 'info', 1500);
+  }
+}
+
+function detachGpsFollowIfActive() {
+  if (gpsFollowMode !== 'follow') return;
+  gpsFollowMode = 'locate';
+  syncGpsFollowUi();
+}
+
+function startGpsFollow() {
+  if (stopGpsWatch) {
+    try { stopGpsWatch(); } catch (_) { }
+    stopGpsWatch = null;
+  }
+  endGpsInitialBusyTask();
+  const seq = ++gpsWatchSeq;
+  gpsFollowMode = 'follow';
+  gpsFirstFixPending = true;
+  mapManager.setGpsTrackingVisual(true);
+  syncGpsFollowUi();
+
   // A cold GPS fix takes tens of seconds; display-only ('none') because panning
   // the map to the user touches nothing the route or weather tasks own.
-  const busyTask = beginRouteWeatherBusyTask({
+  gpsInitialBusyTask = beginRouteWeatherBusyTask({
     title: '正在定位', detail: '等待 GPS 訊號...', lockScope: 'none',
   });
-  try {
-    await mapManager.goToMyLocation();
-  } catch (err) {
-    console.warn('Failed to get current location:', err);
-    showLocationPermissionHelp();
-    showNotification('無法取得目前位置，請確認定位權限已開啟', 'error');
-  } finally {
-    busyTask.end();
+
+  stopGpsWatch = platform.watchPosition(
+    (pos) => {
+      if (seq !== gpsWatchSeq || gpsFollowMode === 'off') return;
+      const lat = pos?.coords?.latitude;
+      const lng = pos?.coords?.longitude;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const rawAcc = pos?.coords?.accuracy;
+      const accuracy = Number.isFinite(rawAcc) ? rawAcc : null;
+      const isFirst = gpsFirstFixPending;
+      gpsFirstFixPending = false;
+      endGpsInitialBusyTask();
+      mapManager.updateGpsPosition(lat, lng, accuracy, {
+        pan: gpsFollowMode === 'follow',
+        preservePopups: !isFirst,
+        isFirstFix: isFirst,
+      });
+      if (isFirst) {
+        showNotification('已開啟 GPS 持續跟隨', 'success', 1800);
+      }
+    },
+    (err) => {
+      if (seq !== gpsWatchSeq) return;
+      console.warn('Failed to watch current location:', err);
+      endGpsInitialBusyTask();
+      const shouldStop = err?.code === 1 || gpsFirstFixPending || !navigator.geolocation;
+      if (shouldStop) {
+        stopGpsFollow({ silent: true });
+        showLocationPermissionHelp();
+        showNotification('無法取得目前位置，請確認定位權限已開啟', 'error');
+      }
+    },
+    {
+      enableHighAccuracy: true,
+      timeout: 15000,
+      maximumAge: 3000,
+    },
+  );
+}
+
+btnMyLocation?.addEventListener('click', () => {
+  if (gpsFollowMode === 'off') {
+    startGpsFollow();
+    return;
   }
+  if (gpsFollowMode === 'locate') {
+    gpsFollowMode = 'follow';
+    syncGpsFollowUi();
+    if (lastGpsLatLng) {
+      mapManager.map.panTo(lastGpsLatLng, { animate: true, duration: 0.45 });
+    }
+    showNotification('已恢復 GPS 持續跟隨', 'info', 1500);
+    return;
+  }
+  stopGpsFollow();
 });
+
+window.addEventListener('beforeunload', () => stopGpsFollow({ silent: true }));
+
+// =========== 地圖離線狀態徽章 (Map Offline Badge) ===========
+function updateMapOfflineBadge() {
+  if (!mapOfflineBadge) return;
+  const textEl = mapOfflineBadge.querySelector('.map-offline-badge-text');
+  const isOnline = offlineManager.isOnline !== false;
+  const cachedTiles = Number(offlineManager.cachedTileCount || 0);
+  const layerInfo = mapManager.getCurrentLayerInfo?.();
+  const isOfflineLayer = Boolean(layerInfo?.name?.startsWith('offline:'));
+  const offlineName = layerInfo?.offlineMapSource?.name || '';
+
+  const manageLabel = translatePhrase('開啟離線地圖管理');
+  mapOfflineBadge.setAttribute('aria-label', manageLabel);
+
+  if (isOnline && !isOfflineLayer) {
+    mapOfflineBadge.classList.add('hidden');
+    mapOfflineBadge.dataset.offlineState = 'online';
+    mapOfflineBadge.title = manageLabel;
+    return;
+  }
+
+  let state = 'offline-no-cache';
+  let label = translatePhrase('離線 · 無快取');
+  let title = manageLabel;
+
+  if (isOnline && isOfflineLayer) {
+    state = 'offline-map';
+    const base = translatePhrase('離線底圖');
+    label = offlineName ? `${base} · ${offlineName}` : base;
+    title = `${label} — ${manageLabel}`;
+  } else if (!isOnline && isOfflineLayer) {
+    state = 'offline-ready';
+    const offlinePrefix = translatePhrase('離線');
+    label = `${offlinePrefix} · ${offlineName || translatePhrase('離線底圖')}`;
+    title = `${label} — ${manageLabel}`;
+  } else if (!isOnline && cachedTiles > 0) {
+    state = 'offline-cached';
+    label = translatePhrase('離線 · 已快取圖磚');
+    title = `${translatePhrase(`快取瓦片：${cachedTiles} 個`)} — ${manageLabel}`;
+  } else {
+    title = `${label} — ${manageLabel}`;
+  }
+
+  mapOfflineBadge.dataset.offlineState = state;
+  if (textEl) textEl.textContent = label;
+  mapOfflineBadge.title = title;
+  mapOfflineBadge.classList.remove('hidden');
+}
+
+document.addEventListener('mapping-elf:offline-status-changed', updateMapOfflineBadge);
+mapOfflineBadge?.addEventListener('click', () => openRouteLibrary('offline'));
 
 // =========== 環狀功能選單 (Radial Features Menu) ===========
 const radialOverlay = document.getElementById('radial-menu-overlay');
@@ -4938,6 +5214,8 @@ window.addEventListener('keydown', (e) => {
       closeRadialMenu();
     } else if (hasActiveFeaturePanel()) {
       closeAllFeaturePanels();
+    } else if (isMapSearchBarOpen()) {
+      closeMapSearchBar();
     }
   }
 });
@@ -8821,6 +9099,7 @@ btnClearRoute.addEventListener('click', () => {
 });
 
 btnUndo.addEventListener('click', () => historyUndo());
+btnMapUndo?.addEventListener('click', () => historyUndo());
 btnRedo?.addEventListener('click', () => historyRedo());
 
 window.addEventListener('keydown', (e) => {
@@ -9256,12 +9535,19 @@ document.getElementById('btn-mappack-import-confirm')?.addEventListener('click',
 const LAYER_CYCLE_ORDER = ['streets', 'topo', 'satellite'];
 const isMobileLayerMode = () => window.matchMedia('(max-width: 768px)').matches;
 
+function isOfflineLayerName(name) {
+  return typeof name === 'string' && name.startsWith('offline:') && name.length > 'offline:'.length;
+}
+
 function normalizeMapLayerName(name) {
   return LAYER_CYCLE_ORDER.includes(name) ? name : 'topo';
 }
 
 function getPersistedMapLayer() {
   const raw = localStorage.getItem(LS_MAP_LAYER_KEY) || 'topo';
+  if (isOfflineLayerName(raw)) {
+    return mapManager.tileLayers?.[raw] ? raw : 'topo';
+  }
   const normalized = normalizeMapLayerName(raw);
   if (raw !== normalized) {
     localStorage.setItem(LS_MAP_LAYER_KEY, normalized);
@@ -9269,11 +9555,23 @@ function getPersistedMapLayer() {
   return normalized;
 }
 
+function syncLayerSwitcherActiveState() {
+  const cur = mapManager.currentLayerName;
+  document.querySelectorAll('#layer-switcher .layer-btn').forEach((b) => {
+    const isActive = b.dataset.offlineLayerName
+      ? b.dataset.offlineLayerName === cur
+      : b.dataset.layer === cur;
+    b.classList.toggle('active', isActive);
+    b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  });
+}
+
 function applyLayerSelection(name) {
   const layerName = normalizeMapLayerName(name);
   mapManager.switchLayer(layerName);
   localStorage.setItem(LS_MAP_LAYER_KEY, layerName);
-  layerBtns.forEach((b) => b.classList.toggle('active', b.dataset.layer === layerName));
+  syncLayerSwitcherActiveState();
+  updateMapOfflineBadge();
   const modal = document.getElementById('export-modal');
   if (modal && !modal.classList.contains('hidden')) updateMapPackTileOptionState();
 }
@@ -9286,7 +9584,9 @@ document.addEventListener('mapping-elf:offline-map-source-activate', (event) => 
     showNotification('此離線底圖尚未支援顯示', 'warning');
     return;
   }
-  layerBtns.forEach((b) => b.classList.remove('active'));
+  localStorage.setItem(LS_MAP_LAYER_KEY, mapManager.currentLayerName);
+  syncLayerSwitcherActiveState();
+  updateMapOfflineBadge();
   showNotification(`已切換離線底圖：${source.name || 'MBTiles'}`, 'success');
   const modal = document.getElementById('export-modal');
   if (modal && !modal.classList.contains('hidden')) updateMapPackTileOptionState();
@@ -9296,51 +9596,74 @@ document.addEventListener('mapping-elf:offline-map-source-delete', (event) => {
   const sourceId = event.detail?.sourceId;
   if (!sourceId) return;
   mapManager.removeOfflineMapSource(sourceId);
-  layerBtns.forEach((b) => b.classList.toggle('active', b.dataset.layer === mapManager.currentLayerName));
+  if (localStorage.getItem(LS_MAP_LAYER_KEY) === `offline:${sourceId}`) {
+    localStorage.setItem(LS_MAP_LAYER_KEY, mapManager.currentLayerName || 'topo');
+  }
+  syncLayerSwitcherActiveState();
+  updateMapOfflineBadge();
 });
 
-function cycleLayer(step) {
-  const cur = mapManager.currentLayerName;
-  const i = LAYER_CYCLE_ORDER.indexOf(cur);
-  const next = LAYER_CYCLE_ORDER[(i + step + LAYER_CYCLE_ORDER.length) % LAYER_CYCLE_ORDER.length];
-  applyLayerSelection(next);
-}
+const layerSwitcherEl = document.getElementById('layer-switcher');
+
+document.addEventListener('mapping-elf:offline-map-theme-changed', (event) => {
+  mapManager.setOfflineMapTheme(event.detail?.theme || null);
+});
+
+routeEngine.setOfflineRouter({
+  isOnline: () => platform.getNetworkStatus().connected !== false,
+  calculateRoute: (payload) => platform.calculateOfflineRoute(payload),
+  cancelRoute: (payload) => platform.cancelOfflineRoute(payload),
+});
+document.addEventListener('mapping-elf:offline-routing-segments-changed', (event) => {
+  const { segments = [], supported = false } = event.detail || {};
+  routeEngine.setOfflineRoutingAvailable(supported && segments.length > 0);
+});
+
+document.addEventListener('mapping-elf:offline-map-sources-changed', (event) => {
+  if (!layerSwitcherEl) return;
+  layerSwitcherEl.querySelectorAll('.layer-btn--offline').forEach((el) => el.remove());
+  const sources = Array.isArray(event.detail?.sources) ? event.detail.sources : [];
+  if (Object.prototype.hasOwnProperty.call(event.detail || {}, 'activeTheme')) {
+    mapManager.setOfflineMapTheme(event.detail?.activeTheme || null);
+  }
+  mapManager.registerOfflineMapSources(sources);
+  const persistedLayer = localStorage.getItem(LS_MAP_LAYER_KEY);
+  if (isOfflineLayerName(persistedLayer)) {
+    if (mapManager.tileLayers?.[persistedLayer]) {
+      if (mapManager.currentLayerName !== persistedLayer) {
+        mapManager.switchLayer(persistedLayer);
+        updateMapOfflineBadge();
+      }
+    } else {
+      localStorage.setItem(LS_MAP_LAYER_KEY, mapManager.currentLayerName || 'topo');
+    }
+  }
+  sources.forEach((source) => {
+    if (!source || !source.id) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'layer-btn layer-btn--offline';
+    btn.dataset.offlineSourceId = source.id;
+    btn.dataset.offlineLayerName = `offline:${source.id}`;
+    const labelText = source.name || translatePhrase('離線底圖');
+    btn.title = labelText;
+    btn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 2L4 5v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V5l-8-3zm0 2.18L18 6.4v4.6c0 4.3-2.9 8.3-6 9.8-3.1-1.5-6-5.5-6-9.8V6.4l6-2.22z" fill="currentColor" opacity="0.9"/></svg><span class="layer-btn-label"></span>`;
+    btn.querySelector('.layer-btn-label').textContent = labelText;
+    btn.addEventListener('click', () => {
+      document.dispatchEvent(new CustomEvent('mapping-elf:offline-map-source-activate', {
+        detail: { source },
+      }));
+    });
+    layerSwitcherEl.appendChild(btn);
+  });
+  syncLayerSwitcherActiveState();
+});
 
 layerBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
-    // On mobile only the active button is visible — tapping it cycles to the next layer.
-    if (isMobileLayerMode() && btn.dataset.layer === mapManager.currentLayerName) {
-      cycleLayer(1);
-      return;
-    }
     applyLayerSelection(btn.dataset.layer);
   });
 });
-
-// Mobile: swipe left/right on the switcher to cycle layers.
-const layerSwitcherEl = document.getElementById('layer-switcher');
-if (layerSwitcherEl) {
-  let tStartX = 0, tStartY = 0, tStartT = 0, tracking = false;
-  layerSwitcherEl.addEventListener('touchstart', (e) => {
-    if (!isMobileLayerMode() || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    tStartX = t.clientX; tStartY = t.clientY; tStartT = Date.now();
-    tracking = true;
-  }, { passive: true });
-  layerSwitcherEl.addEventListener('touchend', (e) => {
-    if (!tracking) return;
-    tracking = false;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - tStartX;
-    const dy = t.clientY - tStartY;
-    const dt = Date.now() - tStartT;
-    if (Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 600) {
-      cycleLayer(dx < 0 ? 1 : -1);
-      e.preventDefault();
-    }
-  });
-  layerSwitcherEl.addEventListener('touchcancel', () => { tracking = false; });
-}
 
 routeModeRadios.forEach((radio) => {
   radio.addEventListener('change', (e) => {
@@ -13050,7 +13373,7 @@ function _applyPlaceNameToDOM() {
  * @param {number} lng
  * @param {string} name  Empty string = clear custom name (fall back to geocoded / default)
  */
-function saveCustomName(lat, lng, name) {
+function saveCustomName(lat, lng, name, { recordHistory = true } = {}) {
   const k = _geocodeKey(lat, lng);
   if (name) {
     waypointCustomNames[k] = name;
@@ -13059,7 +13382,7 @@ function saveCustomName(lat, lng, name) {
   }
   try { localStorage.setItem(LS_CUSTOM_NAMES_KEY, JSON.stringify(waypointCustomNames)); } catch (_) { }
   _applyPlaceNameToDOM();
-  historyRecord();
+  if (recordHistory) historyRecord();
 }
 
 /**
@@ -16581,6 +16904,11 @@ function handleNativeBackButton() {
   }
   if (closeOpenWeatherCardsForBackButton()) return;
 
+  if (isMapSearchBarOpen()) {
+    closeMapSearchBar();
+    return;
+  }
+
   const searchResults = document.getElementById('search-results');
   if (searchResults && searchResults.style.display !== 'none') {
     searchResults.style.display = 'none';
@@ -18183,11 +18511,15 @@ function refreshLanguageSensitiveUi() {
   syncPaceCalibrationUI();
   updateFlatPlaceholder();
   updateThemeIcons();
+  updateHandednessUI(false);
   renderFavoritesList();
   refreshOpenWeatherCards();
   refreshKeywordSearchResults?.();
   refreshStarToolLanguage();
   syncTvLanguageSelect();
+  syncBrowseLockUi();
+  syncGpsFollowUi();
+  updateMapOfflineBadge();
   applyTranslations();
 }
 
@@ -18227,6 +18559,9 @@ async function init() {
     mapManager.switchLayer(savedLayer);
     layerBtns.forEach((b) => b.classList.toggle('active', b.dataset.layer === savedLayer));
   }
+  syncBrowseLockUi();
+  syncGpsFollowUi();
+  updateMapOfflineBadge();
 
   // Restore map view (center + zoom) — will be overridden by fitToRoute if waypoints exist
   const savedView = (() => {
@@ -18550,15 +18885,13 @@ async function init() {
     });
   });
 
-  // --- Map-side search entry: opens the side panel with the keyword search
-  //     focused, so "find a place → add waypoint" starts from the map itself.
-  //     Results and the add-waypoint flow stay in the side panel unchanged. ---
+  // --- Lightweight floating map search bar ---
   document.getElementById('btn-map-search')?.addEventListener('click', () => {
-    sidePanel.classList.add('open');
-    const searchInput = document.getElementById('search-input');
-    document.getElementById('search-section')?.scrollIntoView({ block: 'nearest' });
-    searchInput?.focus();
-    searchInput?.select();
+    if (isMapSearchBarOpen()) {
+      closeMapSearchBar();
+    } else {
+      openMapSearchBar();
+    }
   });
 
   // --- Weather center quick entries: 取得 (update weather) and 下方面板檢視 ---
@@ -18721,7 +19054,10 @@ async function init() {
   initKeywordSearch();
 
   // Map action buttons
-  document.getElementById('btn-fit-route')?.addEventListener('click', () => mapManager.fitToRoute());
+  document.getElementById('btn-fit-route')?.addEventListener('click', () => {
+    detachGpsFollowIfActive();
+    mapManager.fitToRoute();
+  });
   renderFavoritesList();
   updateRouteLibraryCurrent();
 
@@ -18958,10 +19294,36 @@ function expandSearchSection() {
   }
 }
 
-function renderSearchResults(items, resultsEl) {
+function isMapSearchBarOpen() {
+  const bar = document.getElementById('map-search-bar');
+  return !!bar && !bar.classList.contains('hidden');
+}
+
+function openMapSearchBar() {
+  const bar = document.getElementById('map-search-bar');
+  const trigger = document.getElementById('btn-map-search');
+  if (!bar) return;
+  bar.classList.remove('hidden');
+  trigger?.setAttribute('aria-expanded', 'true');
+  trigger?.setAttribute('aria-pressed', 'true');
+  const input = document.getElementById('map-search-input');
+  input?.focus();
+  input?.select();
+}
+
+function closeMapSearchBar() {
+  const bar = document.getElementById('map-search-bar');
+  const trigger = document.getElementById('btn-map-search');
+  if (!bar) return;
+  bar.classList.add('hidden');
+  trigger?.setAttribute('aria-expanded', 'false');
+  trigger?.setAttribute('aria-pressed', 'false');
+}
+
+function renderSearchResults(items, resultsEl, { expandSideSection = true } = {}) {
   const frozen = !!importedTrackMode;
   resultsEl.innerHTML = '';
-  expandSearchSection();
+  if (expandSideSection) expandSearchSection();
   if (!items.length) {
     resultsEl.innerHTML = '<div class="search-result-empty">查無結果</div>';
     resultsEl.style.display = '';
@@ -18989,6 +19351,7 @@ function renderSearchResults(items, resultsEl) {
     `;
     row.addEventListener('click', (e) => {
       if (e.target.classList.contains('search-result-add')) return;
+      detachGpsFollowIfActive();
       mapManager.map.setView([lat, lng], Math.max(mapManager.map.getZoom(), 14));
     });
     row.querySelector('.search-result-add').addEventListener('click', (e) => {
@@ -19000,7 +19363,7 @@ function renderSearchResults(items, resultsEl) {
       // Store the search result name as a custom name before adding to avoid redundant geocoding
       // and ensure the specific place name found during search is preserved.
       if (it.name || it.display_name) {
-        saveCustomName(lat, lng, it.name || it.display_name.split(',')[0]);
+        saveCustomName(lat, lng, it.name || it.display_name.split(',')[0], { recordHistory: false });
       }
       mapManager.addWaypoint(lat, lng);
       mapManager.map.setView([lat, lng], Math.max(mapManager.map.getZoom(), 14));
@@ -19017,10 +19380,10 @@ function initKeywordSearch() {
   const resultsEl = document.getElementById('search-results');
   if (!input || !btn || !resultsEl) return;
 
-  const doSearch = async () => {
-    const q = input.value.trim();
-    if (!q) { resultsEl.style.display = 'none'; return; }
-    expandSearchSection();
+  const runSearchInto = async (targetInput, targetResultsEl, expandSideSection) => {
+    const q = targetInput.value.trim();
+    if (!q) { targetResultsEl.style.display = 'none'; return; }
+    if (expandSideSection) expandSearchSection();
 
     // Direct coord input — skip network
     const coords = parseLatLngInput(q);
@@ -19028,20 +19391,22 @@ function initKeywordSearch() {
       renderSearchResults([{
         lat: coords[0], lon: coords[1],
         display_name: `座標: ${coords[0].toFixed(5)}, ${coords[1].toFixed(5)}`,
-      }], resultsEl);
+      }], targetResultsEl, { expandSideSection });
       return;
     }
 
-    resultsEl.innerHTML = '<div class="search-result-loading progress-inline">搜尋中…</div>';
-    resultsEl.style.display = '';
+    targetResultsEl.innerHTML = '<div class="search-result-loading progress-inline">搜尋中…</div>';
+    targetResultsEl.style.display = '';
     try {
       const items = await searchByKeyword(q, mapManager.map.getBounds());
-      renderSearchResults(items, resultsEl);
+      renderSearchResults(items, targetResultsEl, { expandSideSection });
     } catch (err) {
       console.error('Keyword search failed:', err);
-      resultsEl.innerHTML = '<div class="search-result-empty">搜尋失敗,請稍後再試</div>';
+      targetResultsEl.innerHTML = '<div class="search-result-empty">搜尋失敗,請稍後再試</div>';
     }
   };
+
+  const doSearch = () => runSearchInto(input, resultsEl, true);
 
   btn.addEventListener('click', doSearch);
   input.addEventListener('keydown', (e) => {
@@ -19049,9 +19414,27 @@ function initKeywordSearch() {
     else if (e.key === 'Escape') { resultsEl.style.display = 'none'; }
   });
 
+  const mapInput = document.getElementById('map-search-input');
+  const mapGoBtn = document.getElementById('btn-map-search-go');
+  const mapCloseBtn = document.getElementById('btn-map-search-close');
+  const mapResultsEl = document.getElementById('map-search-results');
+  const doMapSearch = (mapInput && mapResultsEl)
+    ? () => runSearchInto(mapInput, mapResultsEl, false)
+    : null;
+
+  if (doMapSearch) {
+    mapGoBtn?.addEventListener('click', doMapSearch);
+    mapCloseBtn?.addEventListener('click', closeMapSearchBar);
+    mapInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); doMapSearch(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeMapSearchBar(); }
+    });
+  }
+
   refreshKeywordSearchResults = () => {
     const hasVisibleResults = resultsEl.style.display !== 'none';
     if (hasVisibleResults && input.value.trim()) doSearch();
+    if (doMapSearch && mapResultsEl.style.display !== 'none' && mapInput.value.trim()) doMapSearch();
   };
 
   const gmapsLink = document.getElementById('search-gmaps-link');
