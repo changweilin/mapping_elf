@@ -12,50 +12,34 @@
  * in strokeToLatLngRing (the only pixel→geo boundary, mirroring the routeEngine
  * coordinate-order rule).
  */
-import { haversineDistance, totalDistance } from './utils.js';
+import { haversineDistance } from './utils.js';
+import {
+  resampleClosedStroke,
+  strokesToConnectorIntervals,
+  ringProjector,
+  pointSegDistXY,
+  ringArcMetrics,
+  ringRouteDeviation,
+  detectRouteSpurs,
+  offShapeRouteSpurs,
+  totalSpurLengthM,
+  trimRouteSpurs,
+  shapeSimilarity,
+} from './shapeGeometry.js';
+import { collectNodesInBounds, scoreShapeRingCoarse } from './shapeLayeredSolver.js';
+
+export {
+  resampleClosedStroke,
+  strokesToConnectorIntervals,
+  ringRouteDeviation,
+  detectRouteSpurs,
+  offShapeRouteSpurs,
+  totalSpurLengthM,
+  trimRouteSpurs,
+  shapeSimilarity,
+};
 
 const M_PER_DEG_LAT = 111320;
-
-/**
- * Clean a raw freehand stroke ([[x, y], ...] canvas pixels) and resample it as
- * a closed ring of `n` points evenly spaced along its arc length. The implicit
- * closing segment (last → first) is included in the arc length so a stroke the
- * user didn't quite close still becomes a sensible loop.
- * Returns null when the stroke is degenerate (too few points / zero length).
- */
-export function resampleClosedStroke(rawPoints, n = 96) {
-  if (!Array.isArray(rawPoints) || n < 3) return null;
-  const pts = [];
-  for (const p of rawPoints) {
-    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
-    const prev = pts[pts.length - 1];
-    if (prev && Math.abs(prev[0] - p[0]) < 1e-6 && Math.abs(prev[1] - p[1]) < 1e-6) continue;
-    pts.push([p[0], p[1]]);
-  }
-  if (pts.length < 3) return null;
-
-  // Closed-ring vertex list: implicit segment from last back to first.
-  const ringLen = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const cum = [0];
-  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + ringLen(pts[i - 1], pts[i]));
-  const total = cum[pts.length - 1] + ringLen(pts[pts.length - 1], pts[0]);
-  if (!(total > 0)) return null;
-
-  const out = [];
-  const step = total / n;
-  let seg = 0;
-  for (let k = 0; k < n; k++) {
-    const target = k * step;
-    while (seg < pts.length - 1 && cum[seg + 1] < target) seg++;
-    const a = pts[seg];
-    const b = seg < pts.length - 1 ? pts[seg + 1] : pts[0];
-    const segStart = cum[seg];
-    const segSpan = (seg < pts.length - 1 ? cum[seg + 1] : total) - segStart || 1;
-    const t = Math.min(1, Math.max(0, (target - segStart) / segSpan));
-    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-  }
-  return out;
-}
 
 /** Perimeter of a closed [lat,lng] ring in metres (includes last→first leg). */
 export function ringPerimeter(ring) {
@@ -106,6 +90,20 @@ export function strokeToLatLngRing(rawPoints, anchor, targetDistanceM, options =
     local = local.map(([x, y]) => [x * cosR - y * sinR, x * sinR + y * cosR]);
   }
 
+  // Build optional per-segment connector mask (multi-stroke dashed jumps).
+  const connIntervals = Array.isArray(options.connectorIntervals)
+    ? options.connectorIntervals
+    : (Array.isArray(options.strokes) ? strokesToConnectorIntervals(options.strokes) : null);
+  let segIsConnector = null;
+  if (connIntervals && connIntervals.length > 0) {
+    const n = local.length;
+    segIsConnector = new Array(n).fill(false);
+    for (let j = 0; j < n; j++) {
+      const midT = (j + 0.5) / n;
+      if (connIntervals.some(([a, b]) => midT >= a && midT <= b)) segIsConnector[j] = true;
+    }
+  }
+
   // Enforce forward winding direction: 'cw' (clockwise), 'ccw' (counter-clockwise), or 'any' (as drawn)
   if (options.direction === 'cw' || options.direction === 'ccw') {
     let signedArea = 0;
@@ -117,6 +115,12 @@ export function strokeToLatLngRing(rawPoints, anchor, targetDistanceM, options =
     const isCcw = signedArea > 0;
     if ((options.direction === 'cw' && isCcw) || (options.direction === 'ccw' && !isCcw)) {
       local.reverse();
+      if (segIsConnector) {
+        const n = segIsConnector.length;
+        const rev = new Array(n);
+        for (let j = 0; j < n; j++) rev[j] = segIsConnector[(n - 2 - j + n) % n];
+        segIsConnector = rev;
+      }
     }
   }
 
@@ -136,34 +140,59 @@ export function strokeToLatLngRing(rawPoints, anchor, targetDistanceM, options =
     anchor[1] + (mx * scale) / (M_PER_DEG_LAT * cosLat),
   ]);
 
-  // Shift the ring so its vertex nearest the anchor sits exactly on the
-  // anchor, then rotate the array to start there.
+  // Pick anchor vertex either by explicit startFraction phase or closest-to-anchor.
   let bestIdx = 0;
-  let bestD = Infinity;
-  for (let i = 0; i < geo.length; i++) {
-    const d = haversineDistance(anchor, geo[i]);
-    if (d < bestD) { bestD = d; bestIdx = i; }
+  if (Number.isFinite(options.startFraction)) {
+    const normFrac = ((options.startFraction % 1) + 1) % 1;
+    bestIdx = Math.round(normFrac * geo.length) % geo.length;
+  } else {
+    let bestD = Infinity;
+    for (let i = 0; i < geo.length; i++) {
+      const d = haversineDistance(anchor, geo[i]);
+      if (d < bestD) { bestD = d; bestIdx = i; }
+    }
   }
   const dLat = anchor[0] - geo[bestIdx][0];
   const dLng = anchor[1] - geo[bestIdx][1];
   geo = geo.map(([la, ln]) => [la + dLat, ln + dLng]);
-  return [...geo.slice(bestIdx), ...geo.slice(0, bestIdx)];
+  const out = [...geo.slice(bestIdx), ...geo.slice(0, bestIdx)];
+  if (segIsConnector && segIsConnector.some(Boolean)) {
+    const n = segIsConnector.length;
+    const rotMask = new Array(n);
+    for (let j = 0; j < n; j++) rotMask[j] = segIsConnector[(bestIdx + j) % n];
+    Object.defineProperty(out, 'connectorSegments', { value: rotMask, enumerable: false });
+  }
+  return out;
 }
 
-/** Local equirectangular projector centred on the ring centroid ([lat,lng] → [xM, yM]). */
-function ringProjector(ring) {
-  const clat = ring.reduce((s, p) => s + p[0], 0) / ring.length;
-  const clng = ring.reduce((s, p) => s + p[1], 0) / ring.length;
-  const cosLat = Math.max(0.01, Math.cos((clat * Math.PI) / 180));
-  return ([lat, lng]) => [(lng - clng) * M_PER_DEG_LAT * cosLat, (lat - clat) * M_PER_DEG_LAT];
-}
+/**
+ * Pick up to `count` (default 4) well-separated arc-length phases in [0, 1)
+ * so a fixed anchor can unfold the shape toward the road-dense side.
+ */
+export function selectStartFractionCandidates(rawPoints, options = {}) {
+  const count = Math.max(1, options.count ?? 4);
+  const minSep = options.minSeparation ?? 0.15;
+  const defaults = [0, 0.25, 0.5, 0.75];
+  const unitRing = strokeToLatLngRing(rawPoints, [25.0, 121.5], 1000, { samples: 96 });
+  if (!unitRing || unitRing.length < 3) return defaults.slice(0, count);
 
-/** Cumulative arc lengths: cum[i] = metres from vertex 0 to vertex i; total includes the closing leg. */
-function ringArcMetrics(ring) {
-  const cum = [0];
-  for (let i = 1; i < ring.length; i++) cum.push(cum[i - 1] + haversineDistance(ring[i - 1], ring[i]));
-  const total = cum[ring.length - 1] + haversineDistance(ring[ring.length - 1], ring[0]);
-  return { cum, total };
+  const picked = [];
+  const canAdd = (t) => picked.every((p) => {
+    let d = Math.abs(p - t) % 1;
+    if (d > 0.5) d = 1 - d;
+    return d >= minSep;
+  });
+  for (const f of ringFeatureTs(unitRing, { thresholdDeg: 28 })) {
+    if (picked.length >= count) break;
+    const t = ((f.t % 1) + 1) % 1;
+    if (canAdd(t)) picked.push(Number(t.toFixed(4)));
+  }
+  for (const t of defaults) {
+    if (picked.length >= count) break;
+    if (canAdd(t)) picked.push(t);
+  }
+  if (picked.length === 0) picked.push(0);
+  return picked;
 }
 
 /**
@@ -192,15 +221,6 @@ function circArcDistM(ta, tb, totalM) {
   let d = Math.abs(ta - tb) % 1;
   if (d > 0.5) d = 1 - d;
   return d * totalM;
-}
-
-/** Min distance (m) from XY point p to XY segment ab. */
-function pointSegDistXY(p, a, b) {
-  const abx = b[0] - a[0], aby = b[1] - a[1];
-  const apx = p[0] - a[0], apy = p[1] - a[1];
-  const len2 = abx * abx + aby * aby;
-  const u = len2 > 0 ? Math.max(0, Math.min(1, (apx * abx + apy * aby) / len2)) : 0;
-  return Math.hypot(apx - u * abx, apy - u * aby);
 }
 
 /**
@@ -284,49 +304,6 @@ export function selectWaypointTs(ring, budget, options = {}) {
 export function waypointsFromTs(ring, ts) {
   const metrics = ringArcMetrics(ring);
   return ts.map((t) => ringPointAtT(ring, t, metrics));
-}
-
-/**
- * Directed deviation of the routed polyline from the drawn ring: how far
- * each ring vertex sits from the route (in metres). Catches cut-off
- * features that the mean-based shapeSimilarity barely registers.
- */
-export function ringRouteDeviation(ring, routeCoords, options = {}) {
-  if (!Array.isArray(ring) || ring.length < 3) return { maxM: 0, meanM: 0, ringToRouteMaxM: 0, routeToRingMaxM: 0 };
-  if (!Array.isArray(routeCoords) || routeCoords.length < 2) return { maxM: Infinity, meanM: Infinity, ringToRouteMaxM: Infinity, routeToRingMaxM: Infinity };
-  const proj = ringProjector(ring);
-  const ringXY = ring.map(proj);
-  const routeXY = routeCoords.map(proj);
-
-  let ringToRouteMaxM = 0, sumRing = 0;
-  for (const q of ringXY) {
-    let best = Infinity;
-    for (let i = 0; i < routeXY.length - 1; i++) {
-      const d = pointSegDistXY(q, routeXY[i], routeXY[i + 1]);
-      if (d < best) best = d;
-    }
-    if (best > ringToRouteMaxM) ringToRouteMaxM = best;
-    sumRing += best;
-  }
-
-  let routeToRingMaxM = 0, sumRoute = 0;
-  if (options.bidirectional) {
-    for (const q of routeXY) {
-      let best = Infinity;
-      for (let i = 0; i < ringXY.length; i++) {
-        const a = ringXY[i];
-        const b = ringXY[(i + 1) % ringXY.length];
-        const d = pointSegDistXY(q, a, b);
-        if (d < best) best = d;
-      }
-      if (best > routeToRingMaxM) routeToRingMaxM = best;
-      sumRoute += best;
-    }
-  }
-
-  const maxM = options.bidirectional ? Math.max(ringToRouteMaxM, routeToRingMaxM) : ringToRouteMaxM;
-  const meanM = options.bidirectional ? (sumRing / ringXY.length + sumRoute / routeXY.length) / 2 : sumRing / ring.length;
-  return { maxM, meanM, ringToRouteMaxM, routeToRingMaxM };
 }
 
 /**
@@ -422,106 +399,6 @@ export function planRefinementTs(ring, ts, routeCoords, waypoints, options = {})
   if (!inserted) return null;
   next.sort((a, b) => a - b);
   return next;
-}
-
-/**
- * Detect out-and-back spurs on a routed polyline: spans where the path goes
- * out along a line and retraces the same line back (≈ zero enclosed area).
- * A spur tip is a vertex whose two neighbours pinch together within
- * `corridorM`; the span is grown outward while the mirrored vertices keep
- * pinching. Returns [{ start, end, tip, junction, lengthM }] with `junction`
- * the vertex index just before the spur (route order), `lengthM` the one-way
- * spur length. Spurs shorter than `minLengthM` are ignored.
- */
-export function detectRouteSpurs(coords, options = {}) {
-  const corridorM = options.corridorM ?? 25;
-  const minLengthM = options.minLengthM ?? 40;
-  if (!Array.isArray(coords) || coords.length < 5) return [];
-  const spurs = [];
-  let lastSpurEnd = -1;   // spans must not overlap — lengths would double-count
-  let i = 1;
-  while (i < coords.length - 1) {
-    const prev = coords[i - 1];
-    const curr = coords[i];
-    const next = coords[i + 1];
-    // At a genuine spur tip, the step into `i` and step out of `i` fold back (dot <= 0)
-    const v1Lat = curr[0] - prev[0];
-    const v1Lng = curr[1] - prev[1];
-    const v2Lat = next[0] - curr[0];
-    const v2Lng = next[1] - curr[1];
-    const isReversal = (v1Lat * v2Lat + v1Lng * v2Lng) <= 0;
-
-    if (isReversal && haversineDistance(prev, next) < corridorM) {
-      let k = 1;
-      while (i - 1 - k > lastSpurEnd && i + 1 + k < coords.length
-        && haversineDistance(coords[i - 1 - k], coords[i + 1 + k]) < corridorM) k++;
-      const start = i - k;
-      const end = Math.min(coords.length - 1, i + k);
-      const junction = Math.max(0, start - 1);
-      let lengthM = 0;
-      for (let j = junction; j < i; j++) lengthM += haversineDistance(coords[j], coords[j + 1]);
-      const tipDisplacementM = haversineDistance(coords[junction], curr);
-      if (lengthM >= minLengthM && tipDisplacementM >= minLengthM * 0.5) {
-        spurs.push({ start, end, tip: i, junction, lengthM });
-        lastSpurEnd = end;
-        i = end + 1;
-        continue;
-      }
-    }
-    i++;
-  }
-  return spurs;
-}
-
-/** Min distance (m) from a point to the closed ring's polyline. */
-function distToRingM(ring, point) {
-  const proj = ringProjector(ring);
-  const p = proj(point);
-  let best = Infinity;
-  for (let i = 0; i < ring.length; i++) {
-    const a = proj(ring[i]);
-    const b = proj(ring[(i + 1) % ring.length]);
-    const d = pointSegDistXY(p, a, b);
-    if (d < best) best = d;
-  }
-  return best;
-}
-
-/**
- * The spurs that wander OFF the drawn shape: tip further than `offShapeM`
- * from the target ring. A zero-area out-and-back ALONG the drawn line is how
- * a router traces a sharp tip (star point, finger) — those spurs draw the
- * shape and must be kept; only off-shape whiskers (dead-end side streets the
- * snap dragged a waypoint onto) are trim candidates.
- */
-export function offShapeRouteSpurs(coords, ring, options = {}) {
-  const offShapeM = options.offShapeM ?? 50;
-  if (!Array.isArray(ring) || ring.length < 3) return [];
-  return detectRouteSpurs(coords, options)
-    .map((s) => ({ ...s, tipDistM: distToRingM(ring, coords[s.tip]) }))
-    .filter((s) => s.tipDistM > offShapeM);
-}
-
-/** Total one-way length (m) of the given spurs (e.g. from offShapeRouteSpurs). */
-export function totalSpurLengthM(spurs) {
-  return (spurs || []).reduce((s, x) => s + x.lengthM, 0);
-}
-
-/**
- * Copy of the route with the given spur spans collapsed to their junction
- * vertices — the track used to judge similarity when spur trimming is
- * enabled. The physical run still includes the spurs.
- */
-export function trimRouteSpurs(coords, spurs) {
-  if (!Array.isArray(spurs) || !spurs.length) return coords;
-  const out = [];
-  let cursor = 0;
-  for (const s of spurs) {
-    for (let i = cursor; i <= s.junction; i++) out.push(coords[i]);
-    cursor = s.end + 1;
-  }
-  for (let i = cursor; i < coords.length; i++) out.push(coords[i]);
-  return out.length >= 2 ? out : coords;
 }
 
 /** Arc fraction of the ring vertex nearest to `point`. */
@@ -722,87 +599,6 @@ export function rotationCandidates(toleranceDeg) {
 }
 
 /**
- * Similarity between the planned route and the drawn target ring, as 0..1
- * (1 = route hugs the shape). Symmetric mean nearest-vertex distance,
- * normalised by the ring's mean radius. Vertex-to-vertex is accurate enough
- * here because both inputs are densely sampled.
- */
-export function shapeSimilarity(routeCoords, ring) {
-  if (!Array.isArray(routeCoords) || routeCoords.length < 2) return 0;
-  if (!Array.isArray(ring) || ring.length < 3) return 0;
-
-  const clat = ring.reduce((s, p) => s + p[0], 0) / ring.length;
-  const clng = ring.reduce((s, p) => s + p[1], 0) / ring.length;
-  let meanRadius = 0;
-  for (const p of ring) meanRadius += haversineDistance([clat, clng], p);
-  meanRadius /= ring.length;
-  if (!(meanRadius > 0)) return 0;
-
-  const sample = (pts, max) => {
-    if (pts.length <= max) return pts;
-    const out = [];
-    const step = (pts.length - 1) / (max - 1);
-    for (let i = 0; i < max; i++) out.push(pts[Math.round(i * step)]);
-    return out;
-  };
-  const a = sample(routeCoords, 120);
-  const b = sample(ring, 120);
-
-  const distsAtoB = [];
-  let maxAtoB = 0;
-  for (const p of a) {
-    let best = Infinity;
-    for (const q of b) {
-      const d = haversineDistance(p, q);
-      if (d < best) best = d;
-    }
-    distsAtoB.push(best);
-    if (best > maxAtoB) maxAtoB = best;
-  }
-
-  const distsBtoA = [];
-  let maxBtoA = 0;
-  for (const p of b) {
-    let best = Infinity;
-    for (const q of a) {
-      const d = haversineDistance(p, q);
-      if (d < best) best = d;
-    }
-    distsBtoA.push(best);
-    if (best > maxBtoA) maxBtoA = best;
-  }
-
-  const meanAtoB = distsAtoB.reduce((s, d) => s + d, 0) / a.length;
-  const meanBtoA = distsBtoA.reduce((s, d) => s + d, 0) / b.length;
-  const rmsAtoB = Math.sqrt(distsAtoB.reduce((s, d) => s + d * d, 0) / a.length);
-  const rmsBtoA = Math.sqrt(distsBtoA.reduce((s, d) => s + d * d, 0) / b.length);
-
-  // Blend linear mean and RMS: punishes large highway excursions / detours while staying smooth for street grids
-  const effectiveAtoB = 0.5 * meanAtoB + 0.5 * rmsAtoB;
-  const effectiveBtoA = 0.5 * meanBtoA + 0.5 * rmsBtoA;
-  const d = (effectiveAtoB + effectiveBtoA) / 2;
-  let sim = Math.max(0, Math.min(1, 1 - d / meanRadius));
-
-  // Severe penalty for off-shape spurs (interchange ramps / unwanted out-and-back whiskers)
-  const spurs = offShapeRouteSpurs(routeCoords, ring);
-  const spurM = totalSpurLengthM(spurs) * 2;
-  const routeLen = totalDistance(routeCoords);
-  if (routeLen > 0 && spurM > 0) {
-    const spurRatio = Math.min(1, spurM / routeLen);
-    sim *= (1 - spurRatio * 0.8);
-  }
-
-  // Severe penalty for excessive max deviation (spikes far beyond normal grid error)
-  const maxDev = Math.max(maxAtoB, maxBtoA);
-  if (maxDev > 0.4 * meanRadius) {
-    const excessRatio = maxDev / meanRadius - 0.4;
-    sim *= Math.max(0.05, 1 - Math.min(0.85, excessRatio * 0.6));
-  }
-
-  return Math.max(0, Math.min(1, sim));
-}
-
-/**
  * Searches the visible map viewport for the anchor point (and rotation) that
  * maximizes shape similarity after routing onto the road network.
  * Used when no waypoints exist on the map.
@@ -932,13 +728,32 @@ export function findOptimalViewportAnchor({
 
   const angleTol = Number(options.angleTolDeg) || 0;
   const direction = options.direction || 'any';
+  const strokes = Array.isArray(options.strokes) ? options.strokes : null;
   const probeAngles = angleTol > 0
     ? (angleTol >= 180 ? [0, 45, 90, 135, 180, 225, 270, 315] : rotationCandidates(angleTol))
     : (isExpanded ? [0, 45, 90, 135, 180, 225, 270, 315] : [0]);
 
+  const canUseLayeredCoarse = typeof graph.geoToXy === 'function' && graph.nodes && graph.nodes.size > 0;
+  const buildCoarseNodes = (padLatExtra = 0, padLngExtra = 0) => {
+    if (!canUseLayeredCoarse) return null;
+    const padM = Math.max(1200, targetM * 0.45);
+    const sw = graph.geoToXy(south - padLatExtra, west - padLngExtra);
+    const ne = graph.geoToXy(north + padLatExtra, east + padLngExtra);
+    return collectNodesInBounds(graph, {
+      minX: Math.min(sw[0], ne[0]) - padM,
+      minY: Math.min(sw[1], ne[1]) - padM,
+      maxX: Math.max(sw[0], ne[0]) + padM,
+      maxY: Math.max(sw[1], ne[1]) + padM,
+    });
+  };
+  let coarseNodeCandidates = buildCoarseNodes(isExpanded ? dLat * 0.35 : dLat * 0.1, isExpanded ? dLng * 0.35 : dLng * 0.1);
+
   const evalCandidate = (cand, ang) => {
-    const ring = strokeToLatLngRing(strokePts, cand, targetM / 1.22, { rotationDeg: ang, direction });
+    const ring = strokeToLatLngRing(strokePts, cand, targetM / 1.22, { rotationDeg: ang, direction, strokes });
     if (!ring || ring.length < 3) return null;
+    if (canUseLayeredCoarse) {
+      return scoreShapeRingCoarse(graph, ring, { travelMode, nodeCandidates: coarseNodeCandidates });
+    }
     const probeWps = pickShapeWaypoints(ring, 10);
     const xyPts = probeWps.concat([probeWps[0]]).map((p) => graph.geoToXy(p[0], p[1]));
     const routed = optimizer.matchAndRoute(xyPts, {
@@ -1008,6 +823,7 @@ export function findOptimalViewportAnchor({
 
     const fallbackCandidates = snapRawPoints(fallbackRawPoints);
     if (fallbackCandidates.length > 0) {
+      coarseNodeCandidates = buildCoarseNodes(dLat * 0.6, dLng * 0.6);
       const fallbackScored = evaluateCandidateList(fallbackCandidates);
       if (fallbackScored.length > 0) {
         scoredCandidates = fallbackScored;
@@ -1051,30 +867,9 @@ export function findOptimalViewportAnchor({
   };
 }
 
-// Re-export 5-stage shape-constrained routing engine functions from shapeRouteMatcher
-export {
-  generateShapeMatchedRoute,
-  createOsrmShapeAdapter,
-  chaikinSmooth,
-  normalizeCanvasGeometry,
-  simplifyRDP,
-  resampleWithCurvatureAnchors,
-  projectToGeo,
-  splitIntoTopologicalSegments,
-  fitSegmentToRoadNetwork,
-  stitchSegments,
-  pruneSpursAndSpikes,
-  evaluateShapeSimilarity,
-  discreteFrechetDistance,
-  averageTangentSimilarity,
-  computeGeoPathLength,
-  haversineDistanceM,
-} from './shapeRouteMatcher.js';
-
 export {
   GPSArtOptimizer,
   RoadNetworkGraph,
-  RouteConstraints,
   KDTree2D,
   isExcessiveLegDetour,
 } from './gpsArtOptimizer.js';

@@ -1,267 +1,15 @@
 import assert from 'node:assert/strict';
 import {
-  generateShapeMatchedRoute,
-  chaikinSmooth,
-  normalizeCanvasGeometry,
-  simplifyRDP,
-  resampleWithCurvatureAnchors,
-  projectToGeo,
-  splitIntoTopologicalSegments,
-  stitchSegments,
-  pruneSpursAndSpikes,
-  discreteFrechetDistance,
-  averageTangentSimilarity,
-  evaluateShapeSimilarity,
-  haversineDistanceM,
-  computeGeoPathLength,
-  createOsrmShapeAdapter,
   GPSArtOptimizer,
   RoadNetworkGraph,
-  RouteConstraints,
   KDTree2D,
   isExcessiveLegDetour,
-} from '../src/modules/shapeRouteMatcher.js';
+} from '../src/modules/gpsArtOptimizer.js';
 import { findOptimalViewportAnchor } from '../src/modules/shapeRoutePlanner.js';
 
-console.log('Testing shapeRouteMatcher.js...');
+console.log('Testing gpsArtOptimizer.js and shapeRoutePlanner.js...');
 
-// 1. Chaikin Smoothing & Loop Detection
-{
-  const jitteryStroke = [
-    { x: 10, y: 10 },
-    { x: 12, y: 11 },
-    { x: 50, y: 10 },
-    { x: 52, y: 50 },
-    { x: 10, y: 50 },
-    { x: 10, y: 10 },
-  ];
-  const smoothed = chaikinSmooth(jitteryStroke, 2, true);
-  assert.ok(smoothed.length > jitteryStroke.length, 'Chaikin smoothing should subdivide edges');
-  assert.equal(typeof smoothed[0].x, 'number');
-}
-
-// 2. Normalization & Aspect Ratio
-{
-  const rect = [
-    { x: 0, y: 0 },
-    { x: 100, y: 0 },
-    { x: 100, y: 50 },
-    { x: 0, y: 50 },
-    { x: 0, y: 0 },
-  ];
-  const { normalizedPoints, normArcLength, width, height } = normalizeCanvasGeometry(rect);
-  assert.ok(normArcLength > 0, 'Normalized arc length must be positive');
-  assert.ok(Math.abs(width - 1.0) < 1e-4, 'Width span should be normalized to 1');
-  assert.ok(Math.abs(height - 0.5) < 1e-4, 'Height span should maintain 2:1 aspect ratio');
-  // Check Y inversion (downward Y in canvas becomes negative Y in normalized space)
-  assert.ok(normalizedPoints[2].y < normalizedPoints[0].y, 'Y should be inverted for geo north');
-}
-
-// 3. Ramer-Douglas-Peucker & Curvature Anchors
-{
-  const starLike = [
-    { x: 50, y: 0 },
-    { x: 65, y: 35 },
-    { x: 100, y: 35 },
-    { x: 75, y: 58 },
-    { x: 85, y: 95 },
-    { x: 50, y: 72 },
-    { x: 15, y: 95 },
-    { x: 25, y: 58 },
-    { x: 0, y: 35 },
-    { x: 35, y: 35 },
-    { x: 50, y: 0 },
-  ];
-  const { normalizedPoints } = normalizeCanvasGeometry(starLike);
-  const anchors = resampleWithCurvatureAnchors(normalizedPoints, 0.05, 38, true);
-  const corners = anchors.filter((a) => a.isCorner);
-  assert.ok(corners.length >= 8, `Expected at least 8 curvature anchors on star, got ${corners.length}`);
-}
-
-// 4. Isotropic Geo-Projection & Anchor Alignment
-{
-  const diamond = [
-    { x: 0, y: 1 },
-    { x: 1, y: 0 },
-    { x: 0, y: -1 },
-    { x: -1, y: 0 },
-    { x: 0, y: 1 },
-  ];
-  const userAnchor = [25.034, 121.564];
-  const projected = projectToGeo(diamond.map((p) => ({ ...p, isCorner: true })), {
-    anchor: userAnchor,
-    scaleMeters: 500,
-    rotationDeg: 0,
-  });
-
-  // Verify that vertex 0 coincides exactly with userAnchor
-  assert.ok(
-    haversineDistanceM(projected[0], { lat: userAnchor[0], lng: userAnchor[1] }) < 0.01,
-    'Vertex 0 must align with user anchor'
-  );
-}
-
-// 5. Discrete Fréchet Distance & Direction Similarity
-{
-  const lineA = [
-    { x: 0, y: 0 },
-    { x: 0.5, y: 0 },
-    { x: 1, y: 0 },
-  ];
-  const lineB = [
-    { x: 0, y: 0.1 },
-    { x: 0.5, y: 0.1 },
-    { x: 1, y: 0.1 },
-  ];
-  const dF = discreteFrechetDistance(lineA, lineB);
-  assert.ok(Math.abs(dF - 0.1) < 1e-6, `Expected Fréchet dist ~0.1, got ${dF}`);
-
-  const dirSim = averageTangentSimilarity(lineA, lineB);
-  assert.ok(Math.abs(dirSim - 1.0) < 1e-6, 'Parallel lines should have tangent similarity of 1.0');
-
-  const simResult = evaluateShapeSimilarity(lineA, lineB);
-  assert.ok(simResult.score >= 70, `Expected high similarity score for parallel lines, got ${simResult.score}`);
-}
-
-// 6. Spur Pruning with Corner Protection
-{
-  const originalCorners = [
-    { lat: 25.034, lng: 121.564, isCorner: true },
-    { lat: 25.036, lng: 121.564, isCorner: false },
-  ];
-  // A route that goes out along dead-end alley and doubles back
-  const routeWithDeadEnd = [
-    [25.0340, 121.5640],
-    [25.0345, 121.5640],
-    [25.0348, 121.5645], // dead-end alley entrance
-    [25.0348, 121.5649],
-    [25.0348, 121.5652], // alley tip (not an intentional corner)
-    [25.0348, 121.5649],
-    [25.0348, 121.5645], // back to alley entrance
-    [25.0355, 121.5640],
-    [25.0360, 121.5640],
-  ];
-
-  const pruned = pruneSpursAndSpikes(routeWithDeadEnd, originalCorners, 85);
-  assert.ok(pruned.length < routeWithDeadEnd.length, 'Dead-end alley should be pruned');
-  assert.ok(pruned.length >= 4, 'Remaining main path should be intact');
-}
-
-// 7. End-to-End generateShapeMatchedRoute Execution (Mocked Routing)
-{
-  const heartPoints = [];
-  for (let i = 0; i <= 60; i++) {
-    const t = (i / 60) * Math.PI * 2;
-    const x = 16 * Math.pow(Math.sin(t), 3);
-    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
-    heartPoints.push([150 + x * 7, 150 + y * 7]);
-  }
-
-  // Mock routing adapter: returns intermediate points to simulate road matching
-  const mockAdapter = async (waypoints, isMatchMode) => {
-    const coords = [];
-    for (let i = 0; i < waypoints.length; i++) {
-      const p = waypoints[i];
-      coords.push(Array.isArray(p) ? [p[0], p[1]] : [p.lat, p.lng]);
-    }
-    return coords;
-  };
-
-  const result = await generateShapeMatchedRoute(heartPoints, {
-    anchor: [25.034, 121.564],
-    targetDistanceM: 5000,
-    detourFactor: 1.32,
-    routingAdapter: mockAdapter,
-  });
-
-  assert.ok(result.route && result.route.length >= 10, 'Route should have sufficient vertices');
-  assert.ok(result.waypoints && result.waypoints.length <= 25, 'UI waypoints should be within budget');
-  assert.ok(result.similarityScore >= 80, `Expected high similarity score, got ${result.similarityScore}`);
-  assert.ok(result.distanceM > 0, 'Distance should be greater than 0');
-  assert.ok(
-    haversineDistanceM(result.route[0], { lat: 25.034, lng: 121.564 }) < 0.05,
-    'Route start should coincide with anchor'
-  );
-}
-
-// 8. GPSArtOptimizer & RoadNetworkGraph & Differential Evolution
-{
-  const city = RoadNetworkGraph.buildSyntheticCityGraph(22, 100.0);
-  assert.ok(city.nodes.size > 100, 'Synthetic city graph should contain nodes');
-  assert.ok(city.kdtree != null, 'KDTree should be built');
-
-  const optimizer = new GPSArtOptimizer(city);
-
-  // Five-pointed star
-  const star = [];
-  for (let i = 0; i < 10; i++) {
-    const r = i % 2 === 0 ? 1.0 : 0.42;
-    const th = (i * Math.PI) / 5 - Math.PI / 2;
-    star.push([r * Math.cos(th), r * Math.sin(th)]);
-  }
-  star.push(star[0]);
-
-  const constraints = new RouteConstraints({
-    targetLengthM: 4800.0,
-    travelMode: 'walk',
-    maxTurningPoints: 12,
-    closedLoop: true,
-    rotationBoundsDeg: [0.0, 72.0],
-    scaleBoundsRatio: [0.7, 1.3],
-  });
-
-  const solution = optimizer.optimize(star, constraints);
-
-  assert.ok(solution.actualLengthM > 3000 && solution.actualLengthM < 6500, `Actual distance ${solution.actualLengthM} should be near target 4800m`);
-  assert.ok(solution.keyWaypoints.length >= 3, 'Key waypoints should be generated');
-  assert.ok(solution.routedGeometryGeo.length > 10, 'Full routed geometry should have dense points');
-  assert.ok(solution.overlapRatio >= 0 && solution.overlapRatio <= 1, 'Overlap ratio should be in [0, 1]');
-  assert.ok(solution.objectiveScore > 0, 'Objective score should be positive');
-  assert.ok(solution.similarityPct >= 50, `Expected reasonable shape similarity percentage, got ${solution.similarityPct}`);
-}
-
-// 9. Pattern Intermediate Start Point Shifting (shiftPatternStart)
-{
-  const square = [
-    [0, 0],
-    [10, 0],
-    [10, 10],
-    [0, 10],
-    [0, 0],
-  ];
-  // Shift by 25% (vertex [10, 0])
-  const shifted25 = GPSArtOptimizer.shiftPatternStart(square, 0.25, true);
-  assert.equal(shifted25.length, square.length, 'Shifted polygon vertex count should match');
-  assert.ok(Math.hypot(shifted25[0][0] - 10, shifted25[0][1] - 0) < 0.5, 'Vertex 0 should shift to intermediate corner');
-  assert.ok(Math.hypot(shifted25[shifted25.length - 1][0] - shifted25[0][0], shifted25[shifted25.length - 1][1] - shifted25[0][1]) < 1e-4, 'Loop should close at new start');
-
-  // Shift by intermediate mid-segment fraction 0.125 ([5, 0])
-  const shifted125 = GPSArtOptimizer.shiftPatternStart(square, 0.125, true);
-  assert.ok(Math.hypot(shifted125[0][0] - 5, shifted125[0][1] - 0) < 0.5, 'Vertex 0 should shift to mid-segment');
-  assert.ok(Math.hypot(shifted125[shifted125.length - 1][0] - shifted125[0][0], shifted125[shifted125.length - 1][1] - shifted125[0][1]) < 1e-4, 'Loop should close at new start');
-}
-
-// 10. Iterative Calibration Constraints (calibrateConstraints)
-{
-  const baseConstraints = new RouteConstraints({
-    targetLengthM: 5000.0,
-    travelMode: 'walk',
-    rotationBoundsDeg: [0, 360],
-  });
-
-  // If actual mileage was 4000m (under by 20%), calibrated target should scale up
-  const calibrated = GPSArtOptimizer.calibrateConstraints(baseConstraints, 4000.0, 75, {
-    targetM: 5000.0,
-    bestAngleDeg: 45.0,
-  });
-
-  assert.ok(calibrated.targetLengthM > 5000.0, `Expected calibrated target > 5000m, got ${calibrated.targetLengthM}`);
-  assert.ok(calibrated.rotationBoundsDeg[0] >= 20 && calibrated.rotationBoundsDeg[1] <= 70, 'Angle bounds should narrow around best angle');
-  assert.equal(calibrated.startFractionBounds[0], 0.0);
-  assert.equal(calibrated.startFractionBounds[1], 1.0);
-}
-
-// 11. Complete OSM Overpass `out geom qt` Parsing, LCC Pruning, 2-Core Dead-End Detection & Edge Densification
+// 1. Complete OSM Overpass `out geom qt` Parsing, LCC Pruning, 2-Core Dead-End Detection & Edge Densification
 {
   const g = new RoadNetworkGraph([25.034, 121.564]);
   const mockOverpassGeom = {
@@ -332,31 +80,7 @@ console.log('Testing shapeRouteMatcher.js...');
   assert.ok(snapped && !snapped.isDeadEnd, 'Smart 2-core snapping should avoid snapping to cul-de-sac dead-end');
 }
 
-// 12. High-Similarity Heart Optimization on Dense Urban Graph with Corridor-Guided A*
-{
-  const city = RoadNetworkGraph.buildSyntheticCityGraph(26, 75.0);
-  const optimizer = new GPSArtOptimizer(city);
-  const heart = [];
-  for (let i = 0; i <= 64; i++) {
-    const t = (i / 64) * Math.PI * 2;
-    const x = 16 * Math.pow(Math.sin(t), 3);
-    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
-    heart.push([150 + x * 7, 150 + y * 7]);
-  }
-  const constraints = new RouteConstraints({
-    targetLengthM: 4500.0,
-    travelMode: 'walk',
-    maxTurningPoints: 22,
-    closedLoop: true,
-    flipY: true,
-    rotationBoundsDeg: [0, 0],
-  });
-  const sol = optimizer.optimize(heart, constraints);
-  assert.ok(sol.similarityPct >= 85, `Expected heart similarity >= 85% on urban graph, got ${sol.similarityPct}%`);
-  assert.ok(Math.abs(sol.actualLengthM - 4500) / 4500 <= 0.12, `Expected calibrated length near 4500m, got ${sol.actualLengthM}`);
-}
-
-// 13. Viewport Optimal Anchor Search when no waypoints on map
+// 2. Viewport Optimal Anchor Search when no waypoints on map
 {
   const city = RoadNetworkGraph.buildSyntheticCityGraph(26, 75.0, [25.034, 121.564]);
   const optimizer = new GPSArtOptimizer(city);
@@ -393,7 +117,7 @@ console.log('Testing shapeRouteMatcher.js...');
   assert.ok(optRes.anchor[1] >= viewportBounds.west - 0.01 && optRes.anchor[1] <= viewportBounds.east + 0.01, 'Anchor lng inside viewport');
 }
 
-// 14. Detection of excessive navigation detour between adjacent setting points
+// 3. Detection of excessive navigation detour between adjacent setting points
 {
   // Normal city street turns or slight bends should NOT be flagged as excessive detours
   assert.equal(isExcessiveLegDetour(100, 135), false, 'Normal turn should be allowed');
@@ -407,7 +131,7 @@ console.log('Testing shapeRouteMatcher.js...');
   assert.equal(isExcessiveLegDetour(300, 950), true, 'Excessive leg detour (>500m excess and >2.0 ratio) must be rejected');
 }
 
-// 15. Travel mode filtering on road network: prohibit highways for running/foot
+// 4. Travel mode filtering on road network: prohibit highways for running/foot
 {
   const graph = new RoadNetworkGraph([25.03, 121.56]);
   // Highway node: motorway (strictly disallowed for foot/running)
@@ -441,7 +165,7 @@ console.log('Testing shapeRouteMatcher.js...');
   assert.equal(snappedFoot?.id, 'city1', 'Foot mode must snap to allowed residential street node');
 }
 
-// 16. Search and routing rejects excessive detours between adjacent setting points
+// 5. Search and routing rejects excessive detours between adjacent setting points
 {
   const graph = new RoadNetworkGraph([25.03, 121.56]);
   // Create two points close to each other (dist = 10m) separated by a barrier
@@ -474,7 +198,7 @@ console.log('Testing shapeRouteMatcher.js...');
   assert.ok(resWithoutCheck !== null, 'Route produced when detour rejection is disabled');
 }
 
-// 17. Search range expansion when initial candidates fail to route
+// 6. Search range expansion when initial candidates fail to route
 {
   const city = RoadNetworkGraph.buildSyntheticCityGraph(26, 75.0, [25.034, 121.564]);
   const optimizer = new GPSArtOptimizer(city);
@@ -515,7 +239,7 @@ console.log('Testing shapeRouteMatcher.js...');
   assert.ok(expRes.rankedCandidates.length >= 1, 'Must have at least one ranked candidate');
 }
 
-// 18. Highway avoidance and candidate recovery near highway barriers
+// 7. Highway avoidance and candidate recovery near highway barriers
 {
   const graph = new RoadNetworkGraph([25.034, 121.564]);
 
@@ -609,7 +333,225 @@ console.log('Testing shapeRouteMatcher.js...');
   );
 }
 
-console.log('shapeRouteMatcher.js test passed successfully!');
+// 8. Shared-node attribute merge & mode normalization ('walk' -> 'foot')
+{
+  const makeOverpassData = (order) => {
+    const residentialWay = {
+      type: 'way',
+      id: 2001,
+      tags: { highway: 'residential' },
+      nodes: [10, 11],
+      geometry: [
+        { lat: 25.034, lon: 121.564 },
+        { lat: 25.034, lon: 121.565 },
+      ],
+    };
+    const elevatedPrimaryWay = {
+      type: 'way',
+      id: 2002,
+      tags: { highway: 'primary', bridge: 'yes', foot: 'yes' },
+      nodes: [11, 12],
+      geometry: [
+        { lat: 25.034, lon: 121.565 },
+        { lat: 25.035, lon: 121.565 },
+      ],
+    };
+    return {
+      elements: order === 'resFirst'
+        ? [residentialWay, elevatedPrimaryWay]
+        : [elevatedPrimaryWay, residentialWay],
+    };
+  };
+
+  for (const order of ['resFirst', 'elevFirst']) {
+    const g = new RoadNetworkGraph([25.034, 121.564]);
+    RoadNetworkGraph.populateFromOverpassData(g, makeOverpassData(order), 'walk');
+    const shared = g.nodes.get(11);
+    assert.ok(shared, `Shared node should exist (${order})`);
+    assert.equal(shared.hasExplicitFoot, true, `hasExplicitFoot should be OR-merged (${order})`);
+    assert.equal(shared.isElevated, false, `isElevated should be AND-merged (${order})`);
+    assert.ok(shared.allowedModes?.has('foot'), `walk mode should normalize to foot (${order})`);
+    assert.equal(g.isNodeAllowedForTravelMode(shared, 'foot'), true, `Shared node must be allowed for foot (${order})`);
+  }
+}
+
+// 9. Directed Tarjan SCC pruning removes one-way sink/source traps
+{
+  const g = new RoadNetworkGraph([25.034, 121.564]);
+  // Main directed cycle: 1 -> 2 -> 3 -> 4 -> 1
+  g.addNode(1, 0, 0);
+  g.addNode(2, 100, 0);
+  g.addNode(3, 100, 100);
+  g.addNode(4, 0, 100);
+  g.addEdge(1, 2);
+  g.addEdge(2, 3);
+  g.addEdge(3, 4);
+  g.addEdge(4, 1);
+
+  // One-way source trap: s1 -> s2 -> 1
+  g.addNode('s1', -200, 0);
+  g.addNode('s2', -100, 0);
+  g.addEdge('s1', 's2');
+  g.addEdge('s2', 1);
+
+  // One-way sink trap: 2 -> t1 -> t2
+  g.addNode('t1', 200, 0);
+  g.addNode('t2', 300, 0);
+  g.addEdge(2, 't1');
+  g.addEdge('t1', 't2');
+
+  assert.equal(g.hasAsymmetricEdges(), true, 'Directed graph should report asymmetric edges');
+  g.pruneToMainComponent([0, 0]);
+  assert.ok(g.nodes.has(1) && g.nodes.has(2) && g.nodes.has(3) && g.nodes.has(4), 'Main directed cycle must be preserved');
+  assert.ok(!g.nodes.has('s1') && !g.nodes.has('s2'), 'One-way source trap must be pruned by SCC');
+  assert.ok(!g.nodes.has('t1') && !g.nodes.has('t2'), 'One-way sink trap must be pruned by SCC');
+}
+
+// 10. Directed dead-end peeling marks one-way sink/source chains without pruning
+{
+  const g = new RoadNetworkGraph([25.034, 121.564]);
+  g.addNode(1, 0, 0);
+  g.addNode(2, 100, 0);
+  g.addNode(3, 100, 100);
+  g.addNode(4, 0, 100);
+  g.addEdge(1, 2);
+  g.addEdge(2, 3);
+  g.addEdge(3, 4);
+  g.addEdge(4, 1);
+
+  g.addNode('src', -100, 0);
+  g.addEdge('src', 1);
+  g.addNode('mid', 200, 0);
+  g.addNode('sink', 300, 0);
+  g.addEdge(2, 'mid');
+  g.addEdge('mid', 'sink');
+
+  g.markDeadEndNodes();
+  assert.equal(g.nodes.get('src')?.isDeadEnd, true, 'One-way source node must be marked dead-end');
+  assert.equal(g.nodes.get('mid')?.isDeadEnd, true, 'Intermediate node leading only to sink must be marked dead-end');
+  assert.equal(g.nodes.get('sink')?.isDeadEnd, true, 'One-way sink node must be marked dead-end');
+  assert.equal(g.nodes.get(1)?.isDeadEnd, false, 'Cycle node must stay non-dead-end');
+  assert.equal(g.nodes.get(2)?.isDeadEnd, false, 'Cycle node with outgoing sink branch must stay non-dead-end');
+
+  // buildIndex removes out-degree-0 sink nodes and still marks remaining source/mid as dead-end
+  g.buildIndex({ pruneComponents: false, densify: false });
+  assert.equal(g.nodes.has('sink'), false, 'buildIndex removes out-degree-0 sink node');
+  assert.equal(g.nodes.get('src')?.isDeadEnd, true, 'source remains marked dead-end after buildIndex');
+  assert.equal(g.nodes.get('mid')?.isDeadEnd, true, 'mid remains marked dead-end after buildIndex');
+  assert.equal(g.nodes.get(1)?.isDeadEnd, false, 'cycle node stays non-dead-end after buildIndex');
+}
+
+// 11. Spatial containment & LRU eviction for RoadNetworkGraph._osmGraphCache
+{
+  RoadNetworkGraph.clearOsmGraphCache();
+
+  const center = [25.034, 121.564];
+  const bounds = RoadNetworkGraph.computeQueryBounds(center, 3000);
+  assert.ok(bounds.south < center[0] && center[0] < bounds.north, 'Query bounds must enclose center latitude');
+  assert.ok(bounds.west < center[1] && center[1] < bounds.east, 'Query bounds must enclose center longitude');
+  assert.equal(bounds.safeDistM, 3000, 'computeQueryBounds should preserve safeDistM');
+
+  const largeBounds = { south: 25.00, west: 121.52, north: 25.08, east: 121.62 };
+  const mediumBounds = { south: 25.02, west: 121.54, north: 25.05, east: 121.59 };
+  const smallInnerBounds = { south: 25.03, west: 121.55, north: 25.04, east: 121.57 };
+  const outsideBounds = { south: 26.00, west: 122.00, north: 26.05, east: 122.05 };
+  const largerThanCachedBounds = { south: 24.99, west: 121.51, north: 25.09, east: 121.63 };
+
+  const largeGraph = new RoadNetworkGraph(center);
+  const mediumGraph = new RoadNetworkGraph(center);
+
+  RoadNetworkGraph._putCachedOsmGraph(largeBounds, 'walk', largeGraph);
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(smallInnerBounds, 'foot'),
+    largeGraph,
+    'Inner bbox with normalized mode foot should hit enclosing walk graph'
+  );
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(smallInnerBounds, 'car'),
+    null,
+    'Different travel mode must miss cache'
+  );
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(outsideBounds, 'foot'),
+    null,
+    'Outside bbox must miss cache'
+  );
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(largerThanCachedBounds, 'foot'),
+    null,
+    'Bbox larger than cached graph must miss cache'
+  );
+
+  // Tightest-fit selection regardless of insertion order
+  RoadNetworkGraph._putCachedOsmGraph(mediumBounds, 'foot', mediumGraph);
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(smallInnerBounds, 'foot'),
+    mediumGraph,
+    'Should return smallest enclosing cached graph'
+  );
+
+  RoadNetworkGraph.clearOsmGraphCache();
+  RoadNetworkGraph._putCachedOsmGraph(mediumBounds, 'foot', mediumGraph);
+  RoadNetworkGraph._putCachedOsmGraph(largeBounds, 'foot', largeGraph);
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(smallInnerBounds, 'foot'),
+    mediumGraph,
+    'Should still return tightest-fit graph even when larger graph was inserted later'
+  );
+
+  // LRU eviction (> 8 entries) and hit refresh
+  RoadNetworkGraph.clearOsmGraphCache();
+  const lruEntries = [];
+  for (let i = 0; i < 9; i++) {
+    lruEntries.push({
+      bounds: {
+        south: 25.0 + i * 0.1,
+        west: 121.0,
+        north: 25.05 + i * 0.1,
+        east: 121.05,
+      },
+      graph: new RoadNetworkGraph([25.025 + i * 0.1, 121.025]),
+    });
+  }
+
+  for (let i = 0; i < 8; i++) {
+    RoadNetworkGraph._putCachedOsmGraph(lruEntries[i].bounds, 'foot', lruEntries[i].graph);
+  }
+
+  // Hit entry 0 so it moves to MRU; entry 1 becomes LRU
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(lruEntries[0].bounds, 'foot'),
+    lruEntries[0].graph,
+    'Accessing oldest entry should hit before eviction'
+  );
+
+  RoadNetworkGraph._putCachedOsmGraph(lruEntries[8].bounds, 'foot', lruEntries[8].graph);
+
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(lruEntries[1].bounds, 'foot'),
+    null,
+    'Least-recently-used entry should be evicted after exceeding 8 entries'
+  );
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(lruEntries[0].bounds, 'foot'),
+    lruEntries[0].graph,
+    'Recently-hit entry should survive LRU eviction'
+  );
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(lruEntries[8].bounds, 'foot'),
+    lruEntries[8].graph,
+    'Newly inserted entry should be cached'
+  );
+
+  RoadNetworkGraph.clearOsmGraphCache();
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(lruEntries[8].bounds, 'foot'),
+    null,
+    'clearOsmGraphCache must reset cached entries'
+  );
+}
+
+console.log('All gpsArtOptimizer.js and shapeRoutePlanner.js tests passed successfully!');
 
 
 

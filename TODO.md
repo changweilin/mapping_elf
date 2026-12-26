@@ -1,6 +1,6 @@
 # Mapping Elf 專案控管中心
 
-Last updated: 2026-07-29
+Last updated: 2026-12-26
 
 本文件是 Mapping Elf 唯一的進度、優先序、阻塞與驗證控管入口。`doc/` 內的 roadmap、部署、QA、隱私與商店文件保留細節與背景，不再各自作為進度來源。
 
@@ -17,6 +17,7 @@ Last updated: 2026-07-29
 
 | 工作流 | 狀態 | 控管決策 | 細節來源 |
 | --- | --- | --- | --- |
+| 繪圖轉地圖軌跡演算法優化 | 完成（S0、S1、S2 全數完成） | S0、S1 與 S2 皆已完成並通過全套單元測試、雙模式建置、chunk 門檻與 Playwright E2E（Web Worker 化、空間包含式快取與遺留死碼清理收斂完成）。 | `doc/shape-route-algorithm-improvement-plan.md` |
 | 本地整理與 refactor | 可執行 | 先做低風險 UI/測試整理，再進入 cache 與 weather point 拆分。 | 本文件、`doc/refactor-roadmap.md` |
 | App/native 發布 | 外部阻塞 | Android 需要真機或修復 emulator；iOS 需要 Mac/Xcode。 | `doc/pre-app-optimization-progress.md`, `doc/native-app-qa.md` |
 | 商店、隱私、離線條款 | 發布門檻 | 可先準備，但必須在 native QA 與公開發布前重新核對。 | `doc/offline-tile-strategy.md`, `doc/privacy-data-flow.md`, `doc/app-store-disclosure-draft.md`, `doc/store-listing-draft.md` |
@@ -24,7 +25,15 @@ Last updated: 2026-07-29
 
 ## 執行順序
 
-排序判斷：目前最合理的順序是先清掉小型、可驗證、低風險的整理，再補齊測試護欄與效能基線，最後才做會碰到核心資料流的 cache/weather refactor。App 發布事項另外作為 release gate，不阻塞本地 refactor 主線。
+排序判斷：當前**最高優先**為繪圖轉地圖軌跡演算法優化（S0 立即性缺陷修復 → S1 核心演算法升級 → S2 效能與架構清理）；其餘本地可執行項目與 refactor 接續處理。App 發布事項另外作為 release gate，不阻塞本地主線。
+
+### 最高優先主線：繪圖轉地圖軌跡演算法優化
+
+| 序 | 狀態 | 工作包 | 改善目標 | 完成條件 |
+| --- | --- | --- | --- | --- |
+| S0 | 完成 | P0 立即性修復（執行期錯誤與拓撲正確性） | 修復 `recentWp`／`optRes` 作用域錯誤、消除交叉口節點屬性覆寫，以及有向模式改用 Tarjan SCC 與進出度檢查。 | 2026-12-26 完成：`generateShapeRoute()` 改用 `targetWp` 並提升 `optRes` 宣告；`RoadNetworkGraph` 改非破壞性屬性合併與模式正規化（`walk→foot`、`drive→car`），有向圖啟用迭代式 Tarjan SCC 與進出度死巷標記。單元測試、`test:numeric`、`test:chunks`、`build` 通過；E2E 待本機複核。 |
+| S1 | 完成 | P1 核心演算法升級（貼合度、防折返、收斂效率） | 解耦 Scale 與 λ（`lambdaMin=0`、`lambdaMax=3.0` + 割線法）、Top-K 多起點、RDP/曲率自適應 bucket 與街廓感知半徑、防跨 bucket 180° 折返與三點偏差/區間弦方向懲罰、統一低解析度分層粗篩與 `startFraction` 相位搜尋、多筆畫過渡段 `isConnector` 降權、統一 `shapeSimilarity()` 點對線段 Chamfer + RMS。 | 2026-12-26 完成：抽出 `shapeGeometry.js` 統一幾何與相似度計算（無循環依賴）、強化 `shapeLayeredSolver.js`（`λ∈[0,3]`、RDP 曲率自適應 bucket、街廓感知 `corridorR`、`_prevPhysNode` 180° 折返懲罰、3 點偏差、區間弦方向、Top-K 多起點、`isConnector` 降權、`scoreShapeRingCoarse`）、`shapeRoutePlanner.js` 支援 `startFraction` 與多筆畫遮罩並改用分層粗篩、`main.js` 改用割線法外層縮放與固定起點 `(rotation, startFraction)` 統一粗篩、`vite.config.js` 拆分 `shape` chunk。全數單元/數值/建置/chunk/Playwright E2E 測試通過。 |
+| S2 | 完成 | P2 效能與架構債務清理 | 建圖索引與求解移入 Web Worker（支援取消中斷）、`_osmGraphCache` 改為空間包含式複用，並清除未接線之 `shapeRouteMatcher.js`、`GPSArtOptimizer.optimize()` 及未使用 `currentConstraints`。 | 2026-12-26 完成：新增 `shapeSolverCore.js`、`shapeSolver.worker.js`、`shapeSolverClient.js`（中止時立即 `terminate()` Worker）並將建圖／粗篩／視口搜尋／`solveLayered` 移入 Worker；`gpsArtOptimizer.js` `_osmGraphCache` 改為空間包含式 LRU 快取（最小面積命中、模式正規化）並新增 `useFallbackGraph`；移除 `shapeRouteMatcher.js`、`RouteConstraints`、`GPSArtOptimizer.optimize()` 及相關未接線方法與 `main.js` 未使用 `currentConstraints`；新增 `test:shape-worker`。全套 `test:unit`、`build:app`、`build:web`、`test:chunks` 與 Playwright E2E 通過。 |
 
 ### 本地可執行主線
 
@@ -62,6 +71,57 @@ Last updated: 2026-07-29
 - Android debug APK、debug AAB、release AAB 曾於 2026-05-19 本機 build 成功；native bridge QA 仍因沒有裝置/emulator 阻塞。
 
 ## 合併紀錄
+
+### 2026-12-26 S2 Update
+
+- 狀態變更：`S2 P2 效能與架構債務清理` 完成；繪圖轉地圖軌跡演算法優化主線（S0、S1、S2）全數完成。
+- 影響範圍：
+  - `src/modules/shapeSolverCore.js`（新增）：純 ESM solver handlers（`loadGraph`、`screenFixedAnchor`、`findViewportAnchor`、`solveLayered`），含最多 6 筆 LRU graph handle 快取與 `WeakMap` ID 複用；回傳 structured-clone 安全之純 `[lat, lng]` 座標。
+  - `src/modules/shapeSolver.worker.js`（新增）：Web Worker 入口，轉發 `progress` / `result` / `error`。
+  - `src/modules/shapeSolverClient.js`（新增）：封裝 lazy reusable Worker RPC（無 `Worker` 環境以動態 `import('./shapeSolverCore.js')` fallback，不拉大 `index-*`）；`AbortSignal` 觸發時立即呼叫 `worker.terminate()` 並以 `AbortError` reject，下次呼叫自動重建。
+  - `src/modules/gpsArtOptimizer.js`：淨減 971 行（2874 → 1903）。`_osmGraphCache` 改為空間包含式 LRU 快取（`computeQueryBounds`、`findCachedOsmGraph` 選最小包含面積並正規化模式、`MAX_OSM_CACHE_ENTRIES=8` 命中更新 LRU、`clearOsmGraphCache`）；`fromOsm` 支援 `options.useFallbackGraph`；移除 `RouteConstraints` 與未接線之 `GPSArtOptimizer.optimize()`／DE／前處理遺留方法。
+  - `src/modules/shapeRouteMatcher.js`（刪除）與 `src/modules/shapeRoutePlanner.js`：移除 `shapeRouteMatcher.js` 與 `RouteConstraints` 再匯出。
+  - `src/main.js`：移除 `RouteConstraints`、`currentConstraints` 與直接匯入之 `shapeLayeredSolver.js`；新增 `shouldUseFallbackOsmGraph()`；`runLayeredShapePipeline`、`generateShapeRoute`、`iterateShapeRoute` 全面經 `shapeSolverClient` 委派 Worker（`legacy` 降級路徑維持懶載主執行緒圖資）。
+  - `package.json`：新增 `test:shape-worker` 並併入 `test:unit`。
+  - `test/shape-solver-worker.test.mjs`（新增）：驗證 fallback 管線、快取命中、視口搜尋、以及 `workerFactory` 模擬中止 `terminate()` 與重建。
+  - `test/shape-route-matcher.test.mjs`：移除已刪遺留模組測試，保留並重編既有 10 項有效測試，新增測試 11 覆蓋空間包含式 `_osmGraphCache` 與 LRU 行為。
+- 驗證：
+  - `npm.cmd run test:unit`：7 項全數通過（`test:numeric`、`test:shape-matcher`、`test:layered-solver`、`test:shape-worker`、`test:plate-solver`、`test:weather-points`、`test:native-config`）。
+  - `npm.cmd run build:app`、`npm.cmd run build:web`：通過（皆產出獨立 `shapeSolver.worker-qfLFSQbl.js` `58.3 kB`）。
+  - `npm.cmd run test:chunks`：通過（`index` `699.2/775 kB`、`shape` `74.2/500 kB`、`shapeSolver.worker` `58.3/500 kB`、`star` `70.7/500 kB`、`terrainViewer` `185.3/500 kB`、`three` `592.4/620 kB`）。
+  - `node test/run-playwright-with-preview.mjs test/shape-route-fidelity.spec.js`：5 passed (50.4s)。
+  - `node test/run-playwright-with-preview.mjs test/shape-route-tool.spec.js`：13 passed (1.2m)。
+- 仍需追蹤：無 S2 遺留項；可接續其他本地工作流或實機發布門檻。
+
+### 2026-12-26 S1 Update
+
+- 狀態變更：`S1 P1 核心演算法升級` 完成；`S2` 保持待辦。
+- 影響範圍：
+  - `src/modules/shapeGeometry.js`（新增）：抽出純幾何與相似度指標（保持 `utils -> shapeGeometry -> shapeLayeredSolver -> shapeRoutePlanner` 無循環 DAG）；實作共用 `computeSegmentDeviations()`（點對線段雙向 Chamfer + RMS 與長直線段弧長細分）統一 `ringRouteDeviation()` 與 `shapeSimilarity()`；新增 `strokesToConnectorIntervals()` 計算多筆畫虛線連接區間。
+  - `src/modules/shapeLayeredSolver.js`：`lambdaMin` 調整為 `0`、`lambdaMax` 收斂至 `3.0`、`bisectSolves` 降為 `4`；新增 RDP/曲率自適應 bucket（`buildAdaptiveFieldPoints`）、`estimateMedianEdgeLen`（還原 `sub_*` 細分鏈）與街廓感知 `corridorR` 下限；Dijkstra 加入 3 點中點加權偏差、跨 bucket 區間弦方向懲罰、`_prevPhysNode` 跨 stay-put 180° 折返懲罰與 `isConnector` 降權；`pickStartNodes` 改為 Top-K（5 個）具空間多樣性之可閉合起點；新增低解析度單 λ 粗篩 `scoreShapeRingCoarse()`（`K=24`、`λ=0.5`）。
+  - `src/modules/shapeRoutePlanner.js`：改自 `shapeGeometry.js` 再匯出；`strokeToLatLngRing()` 支援 `startFraction` 相位與非可列舉 `connectorSegments` 遮罩；新增 `selectStartFractionCandidates()`；`findOptimalViewportAnchor()` 改用 `scoreShapeRingCoarse()` 與預篩 `collectNodesInBounds()`。
+  - `src/main.js`：移除未使用匯入 `evaluateShapeSimilarity` 與 `computeGeoPathLength`；`runLayeredShapePipeline()` 外層改為最多 4 輪割線法（Secant Method）縮放控管里程（目標 `±3%`）；固定起點粗篩改以 `scoreShapeRingCoarse()` 聯合評估 `(rotation, startFraction)`；將 `startFraction` 與 `strokesSnapshot` 貫穿 `generateShapeRoute()`、`iterateShapeRoute()` 與降級管線。
+  - `vite.config.js`：新增 `shape` chunk 分組（`priority: 10`，涵蓋 `shape*.js` 與 `gpsArtOptimizer.js`），避免 `index-*` 超出預算。
+  - `test/shape-layered-solver.test.mjs`：更新 `λ∈[0, 3]` 測試並新增自適應 bucket、稀疏街廓半徑、Top-K 多起點脫困、多筆畫連接段標記、以及 `scoreShapeRingCoarse`／`startFraction` 相位篩選測試（共 15 項）。
+  - `test/numeric-regression.mjs`：新增稀疏 4 角正方形對 96 點環之點對線段 `shapeSimilarity` 不變性回歸測試。
+- 驗證：
+  - `node test/shape-layered-solver.test.mjs`：通過（square `sim=98%`、star `sim=92%`、phase screening `best=0.875 score=97.2`）。
+  - `node test/shape-route-matcher.test.mjs`：通過。
+  - `npm.cmd run test:numeric`：通過（`Numeric regression ok`）。
+  - `npm.cmd run build`、`npm.cmd run test:chunks`：通過（`index` `701.3/775 kB`、`shape` `78.9/500 kB`、`star` `70.7/500 kB`、`terrainViewer` `185.3/500 kB`、`three` `592.4/620 kB`）。
+  - `node test/run-playwright-with-preview.mjs test/shape-route-fidelity.spec.js`：5 passed (47.3s)。
+  - `node test/run-playwright-with-preview.mjs test/shape-route-tool.spec.js`：13 passed (58.9s)。
+- 仍需追蹤：進入 `S2`（Web Worker 化、空間包含式圖資快取、移除未接線遺留程式碼）。
+
+### 2026-12-26 S0 Update
+
+- 狀態變更：`S0 P0 立即性修復` 完成；`S1` 與 `S2` 保持待辦。
+- 影響範圍：
+  - `src/main.js`：`generateShapeRoute()` 將 5 處未定義 `recentWp` 改為 `targetWp`，並將 `optRes` 提升至外層宣告 `let optRes = null;`，修正 `ReferenceError` 與視口 `rankedCandidates` 傳遞失效問題。
+  - `src/modules/gpsArtOptimizer.js`：新增 `_normalizeTravelMode`（`walk→foot`、`drive→car`）、`_isRestrictedHighway`、`_mergeNodeAttrs` 避免交叉口共享節點屬性互相覆寫；新增 `hasAsymmetricEdges` 與非遞迴迭代式 `_computeStronglyConnectedComponents`（Tarjan SCC），於 `pruneToMainComponent` 對有向圖優先採 SCC 裁剪；`markDeadEndNodes` 對有向圖補充進出度死巷剝離；`buildIndex` 轉傳 `{ directed }` 選項。
+  - `test/shape-route-matcher.test.mjs`：新增測試 18（交叉口雙序屬性合併與模式正規化）、測試 19（有向 Tarjan SCC 移除單向來源/匯點陷阱）、測試 20（有向進出度死巷標記與 `buildIndex` 出度 0 節點移除）。
+- 驗證：`node test/shape-layered-solver.test.mjs`、`node test/shape-route-matcher.test.mjs`、`npm.cmd run test:numeric`、`npm.cmd run test:chunks`（`index` 767.2/775 kB）、`npm.cmd run build` 全數通過。
+- 仍需追蹤：Playwright E2E（`test/shape-route-fidelity.spec.js`、`test/shape-route-tool.spec.js`）複核；進入 `S1`。
 
 ### 2026-07-29 A2 殘留項收尾（roadmap Priority 4：Restore Real Playwright Clicks）
 
@@ -248,6 +308,7 @@ GUI 驗證至少要保留：
 | 文件 | 角色 | 控管規則 |
 | --- | --- | --- |
 | `TODO.md` | 單一主控文件 | 只在這裡追蹤狀態、優先序、阻塞與下一步。 |
+| `doc/shape-route-algorithm-improvement-plan.md` | 繪圖轉地圖軌跡演算法優化計畫（最高優先） | 保留 S0–S2 技術設計與驗證基準；執行狀態同步到本文件。 |
 | `doc/refactor-roadmap.md` | 後續 refactor 詳細方案 | 保留設計細節；實際狀態同步到本文件。 |
 | `doc/pre-app-optimization-progress.md` | App 化前置工作的歷史紀錄 | 不再作為 active tracker；剩餘工作同步到本文件。 |
 | `doc/app-deployment-plan.md` | App 部署策略與驗收背景 | 保留策略；上架實際進度同步到本文件。 |

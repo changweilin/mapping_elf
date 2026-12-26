@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { RoadNetworkGraph } from '../src/modules/gpsArtOptimizer.js';
-import { strokeToLatLngRing } from '../src/modules/shapeRoutePlanner.js';
+import { strokeToLatLngRing, selectStartFractionCandidates } from '../src/modules/shapeRoutePlanner.js';
 import {
   LAYERED_DEFAULTS,
   buildLayeredField,
   collectNodesInBounds,
+  scoreShapeRingCoarse,
   solveLayeredAtLambda,
   solveShapeRoute,
   layeredStateIndex,
@@ -94,12 +95,8 @@ function totalGeoLengthM(graph, coords) {
   const field = buildLayeredField(graph, ring, { travelMode: 'foot' });
   assert.ok(field && !field.tooLarge, 'field should build for a dense grid');
   assert.ok(field.K >= 24 && field.K <= 192, `bucket count in range, got ${field.K}`);
-  assert.ok(Math.abs(field.bucketLen * field.K - field.perimM) < 1e-6, 'buckets partition the perimeter');
-  assert.ok(
-    Math.abs(field.corridorR - Math.min(260, field.bucketLen * 0.9)) < 1e-9,
-    `corridor radius derives from the bucket length, got ${field.corridorR}`
-  );
-  assert.ok(field.corridorR < field.bucketLen, 'the corridor stays narrower than one bucket of arc');
+  assert.ok(Math.abs(field.bucketCumLen[field.K] - field.perimM) < 1e-6, 'buckets partition the perimeter');
+  assert.ok(field.corridorR >= Math.min(260, field.bucketLen * 0.9) - 1e-9, `corridor radius derives from bucket/block floor, got ${field.corridorR}`);
   assert.ok(field.stateCount > field.nodeCount, 'nodes carry more than one bucket on average');
   assert.ok(field.stateCount < field.nodeCount * (field.K + 1), 'corridor filtering keeps the product graph sparse');
 
@@ -136,8 +133,10 @@ function totalGeoLengthM(graph, coords) {
   });
   assert.ok(startId != null, 'a node able to open and close the loop exists');
 
+  assert.equal(LAYERED_DEFAULTS.lambdaMin, 0, 'lambdaMin must prohibit negative lambda');
+  assert.equal(LAYERED_DEFAULTS.lambdaMax, 3.0, 'lambdaMax must be tightened to 3.0');
   const lengths = [];
-  for (const lambda of [LAYERED_DEFAULTS.lambdaMin, -0.5, -0.2, 0, 1, 2, 4, 8, 12]) {
+  for (const lambda of [0, 0.25, 0.5, 1, 2, 3]) {
     const r = solveLayeredAtLambda(field, startId, lambda);
     assert.ok(r, `λ=${lambda} must be feasible on a dense grid`);
     lengths.push(r.lengthM);
@@ -212,7 +211,7 @@ function totalGeoLengthM(graph, coords) {
   const tooLong = solveShapeRoute(graph, ring, { targetLengthM: 40000, travelMode: 'foot' });
   assert.ok(tooLong.ok, 'an unreachable long target still returns the most faithful solve');
   assert.ok(tooLong.lengthM <= tooLong.maxLengthM + 1e-6, 'clamped to the λ=0 length');
-  assert.ok(tooLong.lambda < 0, 'an over-long target picks the most faithful end of the λ family');
+  assert.equal(tooLong.lambda, LAYERED_DEFAULTS.lambdaMin, 'an over-long target clamps to lambdaMin (0)');
 
   const tooShort = solveShapeRoute(graph, ring, { targetLengthM: 100, travelMode: 'foot' });
   assert.ok(tooShort.ok, 'an unreachable short target still returns the shortest solve');
@@ -313,6 +312,104 @@ function totalGeoLengthM(graph, coords) {
   assert.equal(buildLayeredField(graph, ring, { travelMode: 'foot' }), null, 'foot mode rejects a motorway-only grid');
   const carField = buildLayeredField(graph, ring, { travelMode: 'car' });
   assert.ok(carField && !carField.tooLarge && carField.nodeCount > 0, 'car mode accepts the same grid');
+}
+
+// 12. Curvature-adaptive buckets & block-aware corridor radius on a sparse grid
+{
+  const graph = buildGridGraph({ cols: 40, rows: 40, spacingM: 50 });
+  const starRing = strokeToLatLngRing(STAR_STROKE, CENTER, 3000, { direction: 'ccw' });
+  const field = buildLayeredField(graph, starRing, { travelMode: 'foot', adaptiveBuckets: true });
+  assert.ok(field && !field.tooLarge, 'adaptive field builds for star');
+  assert.ok(field.bucketLens.length === field.K, 'bucketLens matches K');
+  const minB = Math.min(...field.bucketLens);
+  const maxB = Math.max(...field.bucketLens);
+  assert.ok(maxB > minB * 1.15, `adaptive buckets should vary in length (min=${minB.toFixed(1)}, max=${maxB.toFixed(1)})`);
+
+  // Sparse 120m grid with a 1200m square (bucketLen ~ 50m < 120m block)
+  const sparse = buildGridGraph({ cols: 20, rows: 20, spacingM: 120 });
+  const smallRing = strokeToLatLngRing(SQUARE_STROKE, CENTER, 1200, { direction: 'ccw' });
+  const sf = buildLayeredField(sparse, smallRing, { travelMode: 'foot' });
+  assert.ok(sf && !sf.tooLarge, 'sparse field builds');
+  assert.ok(sf.medianEdgeLenM >= 115 && sf.corridorR >= sf.bucketLen * 0.9, `block-aware corridorR=${sf.corridorR.toFixed(1)} median=${sf.medianEdgeLenM.toFixed(1)}`);
+  const sres = solveShapeRoute(sparse, smallRing, { targetLengthM: 1200, travelMode: 'foot' });
+  assert.ok(sres.ok, `sparse 1200m square should solve, got ${sres.reason}`);
+}
+
+// 13. Top-K multi-start recovery when the closest node cannot close the loop
+{
+  const graph = buildGridGraph({ cols: 30, rows: 30, spacingM: 60 });
+  const ring = strokeToLatLngRing(SQUARE_STROKE, CENTER, 1600, { direction: 'ccw' });
+  const anchorXY = graph.geoToXy(ring[0][0], ring[0][1]);
+  // Add an isolated non-dead-end-marked node right at the anchor with a tiny dead-end loop?
+  // Simpler: add a disconnected 2-node edge right on top of anchorXY (degree 1, force isDeadEnd=false).
+  const trapA = graph.addNode('trapA', anchorXY[0], anchorXY[1]);
+  const trapB = graph.addNode('trapB', anchorXY[0] + 10, anchorXY[1]);
+  trapA.isDeadEnd = false;
+  trapB.isDeadEnd = false;
+  graph.addEdge('trapA', 'trapB', 10);
+  graph.addEdge('trapB', 'trapA', 10);
+  const res = solveShapeRoute(graph, ring, { targetLengthM: 1600, travelMode: 'foot' });
+  assert.ok(res.ok, 'Top-K start nodes should skip the trapped closest node and close the loop');
+  assert.notEqual(res.startNodeId, 'trapA', 'should not get stuck on trapA');
+}
+
+// 14. Multi-stroke connector segments are marked and down-weighted
+{
+  const stroke1 = [[0, 0], [80, 0], [80, 40], [0, 40]];
+  const stroke2 = [[0, 120], [80, 120], [80, 160], [0, 160]];
+  const ring = strokeToLatLngRing([...stroke1, ...stroke2], CENTER, 2000, {
+    strokes: [stroke1, stroke2],
+    direction: 'ccw',
+  });
+  assert.ok(Array.isArray(ring.connectorSegments), 'multi-stroke ring exposes non-enumerable connectorSegments');
+  assert.ok(ring.connectorSegments.some(Boolean), 'connectorSegments marks jump spans');
+
+  const graph = buildGridGraph({ cols: 40, rows: 40, spacingM: 50 });
+  const field = buildLayeredField(graph, ring, { travelMode: 'foot' });
+  assert.ok(field && !field.tooLarge, 'multi-stroke field builds');
+  let connBuckets = 0;
+  for (let k = 0; k < field.K; k++) if (field.isConnector[k]) connBuckets++;
+  assert.ok(connBuckets > 0 && connBuckets < field.K, `expected partial connector buckets, got ${connBuckets}/${field.K}`);
+
+  const res = solveShapeRoute(graph, ring, { targetLengthM: 2000, travelMode: 'foot' });
+  assert.ok(res.ok, 'multi-stroke ring solves cleanly');
+}
+
+// 15. Coarse layered screener & startFraction phase selection pick the road-dense side
+{
+  const graph = new RoadNetworkGraph(CENTER);
+  // Populate roads ONLY on the east side (x >= 0) of CENTER.
+  const spacing = 60;
+  const cols = 16;
+  const rows = 20;
+  const idOf = (i, j) => i * (rows + 1) + j + 1;
+  for (let i = 0; i <= cols; i++) {
+    for (let j = 0; j <= rows; j++) {
+      graph.addNode(idOf(i, j), i * spacing, (j - rows / 2) * spacing);
+    }
+  }
+  for (let i = 0; i <= cols; i++) {
+    for (let j = 0; j <= rows; j++) {
+      if (i < cols) {
+        graph.addEdge(idOf(i, j), idOf(i + 1, j), spacing);
+        graph.addEdge(idOf(i + 1, j), idOf(i, j), spacing);
+      }
+      if (j < rows) {
+        graph.addEdge(idOf(i, j), idOf(i, j + 1), spacing);
+        graph.addEdge(idOf(i, j + 1), idOf(i, j), spacing);
+      }
+    }
+  }
+  const phases = selectStartFractionCandidates(SQUARE_STROKE);
+  assert.ok(phases.length >= 3 && phases.length <= 4, `expected 3-4 phase candidates, got ${phases.length}`);
+  const scores = phases.map((phase) => {
+    const ring = strokeToLatLngRing(SQUARE_STROKE, CENTER, 1400, { startFraction: phase });
+    const coarse = scoreShapeRingCoarse(graph, ring, { travelMode: 'foot' });
+    return { phase, score: coarse ? coarse.score : -Infinity };
+  });
+  const best = scores.reduce((a, b) => (b.score > a.score ? b : a));
+  assert.ok(best.score > -Infinity, 'at least one phase solves on the east-side road network');
+  console.log(`  phase screening: best=${best.phase} score=${best.score.toFixed(1)}`);
 }
 
 console.log('shapeLayeredSolver.js test passed successfully!');

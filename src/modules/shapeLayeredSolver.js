@@ -6,55 +6,57 @@
  * drawn shape's arc length discretised into K progress buckets.
  *
  *   state       (v, k)            v = road node, k = shape progress bucket
- *   transition  (u,k) → (v,k')    along road edge u→v of length L,  k ≤ k' ≤ k+Δ
- *
- * Why this formulation rather than waypoints plus per-leg routing:
- *  - Fidelity is integrated along EVERY edge against the actual sub-arc of the
- *    drawn curve, never against the straight chord between two waypoints, so
- *    curvature survives without having to spend waypoints on it. Waypoint
- *    snapping disappears entirely — only the anchor is snapped.
- *  - Progress is monotone, so a node can only be revisited at a LATER bucket.
- *    Dijkstra settles each state once, so an out-and-back spur inside a bucket
- *    cannot be produced at all, while genuinely self-crossing drawings (star,
- *    figure-8) still route correctly. Restricting the corridor to 2-core nodes
- *    makes cross-bucket spurs cost double length, so they almost never win.
- *  - All costs are non-negative and the search is plain Dijkstra, so the result
- *    is the exact optimum of the stated objective and is deterministic: no
- *    inadmissible heuristic, no leg-ordering bias, no accept/reject rollback.
- *  - Mileage is a single Lagrangian multiplier λ on edge length. Route length
- *    is monotone non-increasing in λ, so bisection converges on the target
- *    distance instead of rescaling the ring and re-routing everything.
+ *   transition  (u,k) -> (v,k')   along road edge u->v of length L,  k <= k' <= k+Δ
  *
  * Pure module: takes an already-fetched RoadNetworkGraph; no DOM, no fetch.
  * Everything runs in the graph's local planar XY metres — graph.geoToXy /
- * graph.xyToGeo are the only geo boundary, mirroring the routeEngine rule.
+ * graph.xyToGeo are the only geo boundary.
  */
-import { resampleClosedStroke, ringRouteDeviation, shapeSimilarity } from './shapeRoutePlanner.js';
+import { resampleClosedStroke, ringRouteDeviation, shapeSimilarity } from './shapeGeometry.js';
 
 export const LAYERED_DEFAULTS = {
-  bucketTargetM: 72,        // nominal shape arc length per progress bucket
+  bucketTargetM: 72,          // nominal shape arc length per progress bucket
   minBuckets: 24,
   maxBuckets: 192,
-  corridorRadiusM: null,    // null → 0.9 × bucketLen (see buildLayeredField)
-  corridorScale: 1,         // retry multiplier applied to the derived radius
-  deltaMax: 2,              // max buckets a single transition may advance
-  weightShape: 2.6,         // deviation from the sub-arc, normalised by corridor radius
-  weightDir: 0.65,          // 1 − cos(edge, sub-arc tangent)
-  weightSkip: 6.0,          // shape arc covered without road travel
-  // λ scales edge length against fidelity. λ → −1 pays almost nothing for
-  // distance, so the solver buys fidelity with mileage; large λ collapses to a
-  // shortest path. λ_min stays above −1 so every edge cost remains positive
-  // and Dijkstra stays valid.
-  lambdaMin: -0.85,
-  lambdaMax: 12,
-  bisectSolves: 7,
+  corridorRadiusM: null,      // null -> block-aware max(0.9 × bucketLen, blockFloor)
+  corridorScale: 1,           // retry multiplier applied to the derived radius
+  deltaMax: 2,                // max buckets a single transition may advance
+  weightShape: 2.6,           // deviation from the sub-arc, normalised by corridor radius
+  weightDir: 0.65,            // 1 - cos(edge, chord/tangent)
+  weightSkip: 6.0,            // shape arc covered without road travel
+  weightBacktrack: 3.0,       // multiplicative penalty for immediate A->B->A across buckets
+  backtrackPenaltyM: 80,      // fixed penalty (m-equivalent) for immediate A->B->A
+  connectorWeightScale: 0.15, // weightScale applied to inter-stroke connector segments
+  // λ scales edge length against fidelity. Keeping λ >= 0 forbids zero-cost
+  // mileage that would snake inside the corridor just to pad distance.
+  lambdaMin: 0,
+  lambdaMax: 3.0,
+  bisectSolves: 4,
   lengthTolerance: 0.03,
-  allowDeadEnds: false,     // 2-core only: a spur then needs the same edge twice
-  nodeCandidates: null,     // pre-filtered node list (see collectNodesInBounds)
+  startNodeCandidates: 5,
+  adaptiveBuckets: true,
+  trimSpurs: true,
+  allowDeadEnds: false,       // 2-core only: a spur then needs the same edge twice
+  nodeCandidates: null,       // pre-filtered node list (see collectNodesInBounds)
+  corridorAttempts: null,     // optional custom widening schedule
   maxStates: 600000,
   travelMode: 'foot',
   targetLengthM: 0,
 };
+
+const DEFAULT_CORRIDOR_ATTEMPTS = [
+  { scale: 1 },
+  { scale: 1.6 },
+  { scale: 2.5 },
+  { scale: 3.6 },
+  { scale: 2.5, allowDeadEnds: true },
+];
+
+const COARSE_CORRIDOR_ATTEMPTS = [
+  { scale: 1 },
+  { scale: 1.8 },
+  { scale: 2.6, allowDeadEnds: true },
+];
 
 /** Binary min-heap over (stateIndex, priority) using parallel typed arrays. */
 class StateHeap {
@@ -124,7 +126,7 @@ class StateHeap {
   }
 }
 
-/** Min distance from (px, py) to segment a→b, all in planar metres. */
+/** Min distance from (px, py) to segment a->b, all in planar metres. */
 function pointSegDist(px, py, a, b) {
   const abx = b[0] - a[0];
   const aby = b[1] - a[1];
@@ -147,6 +149,274 @@ function lowerBound(arr, value) {
   return lo;
 }
 
+function turnAngleDeg(prev, curr, next) {
+  const v1x = curr[0] - prev[0];
+  const v1y = curr[1] - prev[1];
+  const v2x = next[0] - curr[0];
+  const v2y = next[1] - curr[1];
+  const n1 = Math.hypot(v1x, v1y);
+  const n2 = Math.hypot(v2x, v2y);
+  if (!(n1 > 1e-6) || !(n2 > 1e-6)) return 0;
+  const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (n1 * n2)));
+  return (Math.acos(cos) * 180) / Math.PI;
+}
+
+function isSyntheticSubNodeId(id) {
+  return typeof id === 'string' && id.startsWith('sub_');
+}
+
+/**
+ * Estimate median real street-block edge length (metres) around the candidate
+ * nodes. Walks through synthetic degree-2 `sub_*` chains inserted by
+ * RoadNetworkGraph.densifyEdges() so densification does not flatten the median.
+ */
+function estimateMedianEdgeLen(graph, nodeSource) {
+  const MAX_SAMPLES = 400;
+  const lengths = [];
+  const seenEdges = new Set();
+  const iter = Array.isArray(nodeSource) && nodeSource.length > 0
+    ? nodeSource
+    : [...graph.nodes.values()];
+  const step = Math.max(1, Math.floor(iter.length / 250));
+
+  for (let idx = 0; idx < iter.length && lengths.length < MAX_SAMPLES; idx += step) {
+    const node = iter[idx];
+    if (!node || isSyntheticSubNodeId(node.id)) continue;
+    const nbrs = graph.adj.get(node.id);
+    if (!nbrs) continue;
+    for (const [v, w] of nbrs.entries()) {
+      if (lengths.length >= MAX_SAMPLES) break;
+      const key = String(node.id) < String(v) ? `${node.id}_${v}` : `${v}_${node.id}`;
+      if (seenEdges.has(key)) continue;
+      seenEdges.add(key);
+
+      let total = w > 0 ? w : 0;
+      let prevId = node.id;
+      let currId = v;
+      let hops = 0;
+      while (isSyntheticSubNodeId(currId) && hops < 16) {
+        const cn = graph.adj.get(currId);
+        if (!cn || cn.size !== 2) break;
+        let nextId = null;
+        let nextW = 0;
+        for (const [nv, nw] of cn.entries()) {
+          if (nv !== prevId) {
+            nextId = nv;
+            nextW = nw > 0 ? nw : 0;
+            break;
+          }
+        }
+        if (nextId == null) break;
+        total += nextW;
+        prevId = currId;
+        currId = nextId;
+        hops++;
+      }
+      if (total > 1) lengths.push(total);
+    }
+  }
+
+  if (lengths.length === 0) return 0;
+  lengths.sort((a, b) => a - b);
+  return lengths[lengths.length >> 1];
+}
+
+/** Map uniform buckets onto the optional connectorSegments boolean mask. */
+function mapUniformConnectors(K, connectorSegments) {
+  const isConnector = new Uint8Array(K);
+  if (!connectorSegments || connectorSegments.length === 0) return isConnector;
+  const n = connectorSegments.length;
+  for (let k = 0; k < K; k++) {
+    const idx = Math.floor(((k + 0.5) / K) * n) % n;
+    if (connectorSegments[idx]) isConnector[k] = 1;
+  }
+  return isConnector;
+}
+
+/**
+ * Build progress bucket vertices using closed-ring RDP keypoints so corners
+ * receive tighter sampling and straight segments receive fewer buckets.
+ * Always preserves connector boundary vertices so multi-stroke jump spans stay exact.
+ */
+function buildAdaptiveFieldPoints(ringXY, perimM, opt, connectorSegments) {
+  const n = ringXY.length;
+  const targetK = Math.max(opt.minBuckets, Math.min(opt.maxBuckets, Math.round(perimM / opt.bucketTargetM)));
+  if (opt.adaptiveBuckets === false || n < 6) {
+    const fieldPts = resampleClosedStroke(ringXY, targetK);
+    if (!fieldPts) return null;
+    return { fieldPts, isConnector: mapUniformConnectors(fieldPts.length, connectorSegments) };
+  }
+
+  const hasConn = Array.isArray(connectorSegments) && connectorSegments.length === n;
+
+  // Mandatory vertices: anchor (0), farthest vertex from 0, and connector transitions.
+  const mandatorySet = new Set([0]);
+  let farIdx = 0;
+  let farD = -1;
+  for (let i = 1; i < n; i++) {
+    const d = Math.hypot(ringXY[i][0] - ringXY[0][0], ringXY[i][1] - ringXY[0][1]);
+    if (d > farD) {
+      farD = d;
+      farIdx = i;
+    }
+    if (hasConn && Boolean(connectorSegments[i]) !== Boolean(connectorSegments[i - 1])) {
+      mandatorySet.add(i);
+    }
+  }
+  if (farIdx > 0) mandatorySet.add(farIdx);
+  const mandatory = [...mandatorySet].sort((a, b) => a - b);
+
+  const runRdp = (tol) => {
+    const keep = new Uint8Array(n);
+    for (const idx of mandatory) keep[idx] = 1;
+    for (let m = 0; m < mandatory.length; m++) {
+      const start = mandatory[m];
+      const end = m < mandatory.length - 1 ? mandatory[m + 1] : n;
+      if (end <= start + 1) continue;
+      const stack = [[start, end]];
+      while (stack.length > 0) {
+        const [lo, hi] = stack.pop();
+        if (hi <= lo + 1) continue;
+        const a = ringXY[lo];
+        const b = ringXY[hi % n];
+        let worstIdx = -1;
+        let worstD = tol;
+        for (let i = lo + 1; i < hi; i++) {
+          const d = pointSegDist(ringXY[i][0], ringXY[i][1], a, b);
+          if (d > worstD) {
+            worstD = d;
+            worstIdx = i;
+          }
+        }
+        if (worstIdx >= 0) {
+          keep[worstIdx] = 1;
+          stack.push([lo, worstIdx], [worstIdx, hi]);
+        }
+      }
+    }
+    const idxs = [];
+    for (let i = 0; i < n; i++) if (keep[i]) idxs.push(i);
+    return idxs;
+  };
+
+  let tol = Math.max(4, Math.min(25, perimM * 0.008));
+  let kpIdxs = runRdp(tol);
+  for (let attempt = 0; attempt < 6 && kpIdxs.length > opt.maxBuckets; attempt++) {
+    tol *= 1.5;
+    kpIdxs = runRdp(tol);
+  }
+  while (kpIdxs.length > opt.maxBuckets) {
+    let dropPos = -1;
+    let minAngle = Infinity;
+    const m = kpIdxs.length;
+    for (let i = 0; i < m; i++) {
+      if (mandatorySet.has(kpIdxs[i])) continue;
+      const ang = turnAngleDeg(ringXY[kpIdxs[(i - 1 + m) % m]], ringXY[kpIdxs[i]], ringXY[kpIdxs[(i + 1) % m]]);
+      if (ang < minAngle) {
+        minAngle = ang;
+        dropPos = i;
+      }
+    }
+    if (dropPos < 0) break;
+    kpIdxs.splice(dropPos, 1);
+  }
+
+  const M = kpIdxs.length;
+  if (M < 3) {
+    const fieldPts = resampleClosedStroke(ringXY, targetK);
+    if (!fieldPts) return null;
+    return { fieldPts, isConnector: mapUniformConnectors(fieldPts.length, connectorSegments) };
+  }
+
+  const turnDeg = new Float64Array(M);
+  const segLen = new Float64Array(M);
+  const segIsConn = new Uint8Array(M);
+  const segWeight = new Float64Array(M);
+  for (let m = 0; m < M; m++) {
+    const iPrev = kpIdxs[(m - 1 + M) % M];
+    const iCurr = kpIdxs[m];
+    const iNext = kpIdxs[(m + 1) % M];
+    turnDeg[m] = turnAngleDeg(ringXY[iPrev], ringXY[iCurr], ringXY[iNext]);
+    segLen[m] = Math.hypot(ringXY[iNext][0] - ringXY[iCurr][0], ringXY[iNext][1] - ringXY[iCurr][1]);
+    if (hasConn) {
+      const spanEnd = m < M - 1 ? kpIdxs[m + 1] : n;
+      let connCount = 0;
+      let totalSegs = 0;
+      for (let i = iCurr; i < spanEnd; i++) {
+        totalSegs++;
+        if (connectorSegments[i]) connCount++;
+      }
+      if (totalSegs > 0 && connCount * 2 >= totalSegs) segIsConn[m] = 1;
+    }
+  }
+
+  // Distribute targetK across the M RDP segments (at least 1 bucket per segment).
+  const counts = new Int32Array(M);
+  counts.fill(1);
+  const extra = Math.max(0, targetK - M);
+  for (let m = 0; m < M; m++) {
+    const sharpStart = Math.min(1, Math.max(0, (turnDeg[m] - 20) / 70));
+    const sharpEnd = Math.min(1, Math.max(0, (turnDeg[(m + 1) % M] - 20) / 70));
+    // Give sharp turns extra density while leaving connectors lighter.
+    const connFactor = segIsConn[m] ? 0.65 : 1;
+    segWeight[m] = Math.max(1e-3, segLen[m] * (1 + 0.35 * (sharpStart + sharpEnd)) * connFactor);
+  }
+  const hasLonger = Math.max(...segLen) > 20;
+  for (let r = 0; r < extra; r++) {
+    let bestM = -1;
+    let bestScore = -1;
+    for (let m = 0; m < M; m++) {
+      const nextSubLen = segLen[m] / (counts[m] + 1);
+      if (hasLonger && nextSubLen < 10 && bestM >= 0) continue;
+      const score = segWeight[m] / counts[m];
+      if (score > bestScore) {
+        bestScore = score;
+        bestM = m;
+      }
+    }
+    if (bestM < 0) break;
+    counts[bestM]++;
+  }
+
+  const fieldPts = [];
+  const connList = [];
+  for (let m = 0; m < M; m++) {
+    const a = ringXY[kpIdxs[m]];
+    const b = ringXY[kpIdxs[(m + 1) % M]];
+    const subCount = counts[m];
+    const sharpStart = Math.min(1, Math.max(0, (turnDeg[m] - 20) / 70));
+    const sharpEnd = Math.min(1, Math.max(0, (turnDeg[(m + 1) % M] - 20) / 70));
+
+    let cumFrac = null;
+    if (subCount >= 3 && (sharpStart > 0 || sharpEnd > 0)) {
+      const w = new Float64Array(subCount);
+      let wSum = 0;
+      for (let j = 0; j < subCount; j++) {
+        const val = Math.max(
+          0.25,
+          1 - 0.35 * sharpStart * Math.exp(-j * 1.2) - 0.35 * sharpEnd * Math.exp(-(subCount - 1 - j) * 1.2)
+        );
+        w[j] = val;
+        wSum += val;
+      }
+      cumFrac = new Float64Array(subCount);
+      let acc = 0;
+      for (let j = 0; j < subCount; j++) {
+        cumFrac[j] = acc / wSum;
+        acc += w[j];
+      }
+    }
+
+    for (let j = 0; j < subCount; j++) {
+      const t = cumFrac ? cumFrac[j] : j / subCount;
+      fieldPts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      connList.push(segIsConn[m]);
+    }
+  }
+
+  return { fieldPts, isConnector: Uint8Array.from(connList) };
+}
+
 /** Flat state index for (node index, bucket), or -1 when that pair is not in the corridor. */
 export function layeredStateIndex(field, nodeIdx, bucket) {
   if (!field || nodeIdx == null || nodeIdx < 0) return -1;
@@ -160,11 +430,7 @@ export function layeredStateIndex(field, nodeIdx, bucket) {
 /**
  * Pre-compute the progress-indexed corridor: which (road node, progress bucket)
  * pairs are admissible, how far each is from its sub-arc, and the sub-arc
- * tangents. Built once per ring and reused across every λ solve, so the
- * bisection only re-evaluates edge costs.
- *
- * Returns null when the ring or graph is unusable, or `{ tooLarge: true }`
- * when the corridor would exceed `maxStates` (the caller then shrinks it).
+ * tangents. Built once per ring and reused across every λ solve.
  */
 export function buildLayeredField(graph, ring, options = {}) {
   const opt = { ...LAYERED_DEFAULTS, ...options };
@@ -178,36 +444,22 @@ export function buildLayeredField(graph, ring, options = {}) {
   }
   if (ringXY.length < 3) return null;
 
-  let perimM = 0;
+  let rawPerimM = 0;
   for (let i = 0; i < ringXY.length; i++) {
     const a = ringXY[i];
     const b = ringXY[(i + 1) % ringXY.length];
-    perimM += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    rawPerimM += Math.hypot(b[0] - a[0], b[1] - a[1]);
   }
-  if (!(perimM > 1)) return null;
+  if (!(rawPerimM > 1)) return null;
 
-  // One field vertex per bucket boundary, so bucket k IS segment k→k+1 and the
-  // deviation of a node from bucket k is an exact point-to-segment distance.
-  const K = Math.max(opt.minBuckets, Math.min(opt.maxBuckets, Math.round(perimM / opt.bucketTargetM)));
-  const fieldPts = resampleClosedStroke(ringXY, K);
-  if (!fieldPts || fieldPts.length < 3) return null;
-  const bucketLen = perimM / K;
-  // The corridor radius is tied to the bucket length, not to the overall ring
-  // size: "standing on bucket k" only constrains anything while the corridor is
-  // narrower than the arc one bucket spans. Let it grow wider and a node at the
-  // apex of a cusp becomes admissible for both the outbound and the inbound
-  // sub-arc at once, and the solver turns back early — exactly the corner
-  // cutting the chord-corridor heuristic suffered from.
-  // Deliberately no lower floor here: on the first attempt the invariant
-  // R < bucketLen matters more than guaranteeing the corridor holds a road.
-  // solveShapeRoute widens it (×1.6, ×2.5, ×3.6) only when no loop is feasible,
-  // so a sparse network pays for its sparsity in fit instead of silently
-  // cutting corners everywhere.
-  const corridorScale = Number.isFinite(opt.corridorScale) && opt.corridorScale > 0 ? opt.corridorScale : 1;
-  const corridorR = opt.corridorRadiusM != null
-    ? Math.max(40, opt.corridorRadiusM) * corridorScale
-    : Math.min(260, bucketLen * 0.9) * corridorScale;
+  const connectorSegments = opt.connectorSegments || ring.connectorSegments || null;
+  const adaptive = buildAdaptiveFieldPoints(ringXY, rawPerimM, opt, connectorSegments);
+  if (!adaptive || adaptive.fieldPts.length < 3) return null;
+  const { fieldPts, isConnector } = adaptive;
+  const K = fieldPts.length;
 
+  const bucketLens = new Float64Array(K);
+  const bucketCumLen = new Float64Array(K + 1);
   const tanX = new Float64Array(K);
   const tanY = new Float64Array(K);
   for (let k = 0; k < K; k++) {
@@ -215,13 +467,27 @@ export function buildLayeredField(graph, ring, options = {}) {
     const b = fieldPts[(k + 1) % K];
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
-    const len = Math.hypot(dx, dy) || 1;
-    tanX[k] = dx / len;
-    tanY[k] = dy / len;
+    const len = Math.hypot(dx, dy);
+    bucketLens[k] = len;
+    bucketCumLen[k + 1] = bucketCumLen[k] + len;
+    const inv = len > 0 ? 1 / len : 0;
+    tanX[k] = dx * inv;
+    tanY[k] = dy * inv;
   }
+  const perimM = bucketCumLen[K];
+  const bucketLen = perimM / K;
 
-  // Uniform grid over the bucket segments (bbox rasterisation: a superset of
-  // the cells a segment touches, which only costs extra distance checks).
+  const nodeSource = Array.isArray(opt.nodeCandidates) && opt.nodeCandidates.length > 0
+    ? opt.nodeCandidates
+    : graph.nodes.values();
+  const medianEdgeLenM = estimateMedianEdgeLen(graph, nodeSource);
+  const blockFloor = medianEdgeLenM > 0 ? Math.min(180, perimM * 0.12, medianEdgeLenM * 1.2) : 0;
+  const corridorScale = Number.isFinite(opt.corridorScale) && opt.corridorScale > 0 ? opt.corridorScale : 1;
+  const corridorR = opt.corridorRadiusM != null
+    ? Math.max(40, opt.corridorRadiusM) * corridorScale
+    : Math.min(260, Math.max(bucketLen * 0.9, blockFloor)) * corridorScale;
+
+  // Uniform grid over the bucket segments.
   const cell = Math.max(25, corridorR);
   const grid = new Map();
   for (let k = 0; k < K; k++) {
@@ -252,9 +518,6 @@ export function buildLayeredField(graph, ring, options = {}) {
   const nodeXs = [];
   const nodeYs = [];
 
-  const nodeSource = Array.isArray(opt.nodeCandidates) && opt.nodeCandidates.length > 0
-    ? opt.nodeCandidates
-    : graph.nodes.values();
   for (const node of nodeSource) {
     if (!node || !Number.isFinite(node.x) || !Number.isFinite(node.y)) continue;
     const degree = graph.adj.get(node.id)?.size || 0;
@@ -278,7 +541,6 @@ export function buildLayeredField(graph, ring, options = {}) {
         }
       }
     }
-    // Terminal bucket K means "progress complete, standing on the ring start".
     const dStart = Math.hypot(node.x - startPt[0], node.y - startPt[1]);
     if (dStart <= corridorR) best.set(K, dStart);
     if (best.size === 0) continue;
@@ -316,7 +578,6 @@ export function buildLayeredField(graph, ring, options = {}) {
     }
   }
 
-  // Corridor-restricted adjacency: edges leaving the corridor are simply absent.
   const adjTo = new Array(N);
   const adjLen = new Array(N);
   let edgeCount = 0;
@@ -337,15 +598,29 @@ export function buildLayeredField(graph, ring, options = {}) {
     edgeCount += to.length;
   }
 
+  const weightBacktrack = options.weightBacktrack != null
+    ? options.weightBacktrack
+    : (opt.trimSpurs === false ? 1.0 : LAYERED_DEFAULTS.weightBacktrack);
+  const backtrackPenaltyM = options.backtrackPenaltyM != null
+    ? options.backtrackPenaltyM
+    : (opt.trimSpurs === false ? 20 : LAYERED_DEFAULTS.backtrackPenaltyM);
+
   return {
     K,
     bucketLen,
+    bucketLens,
+    bucketCumLen,
     perimM,
     corridorR,
+    medianEdgeLenM,
     deltaMax: opt.deltaMax,
     weightShape: opt.weightShape,
     weightDir: opt.weightDir,
     weightSkip: opt.weightSkip,
+    weightBacktrack,
+    backtrackPenaltyM,
+    connectorWeightScale: opt.connectorWeightScale,
+    isConnector,
     fieldPts,
     tanX,
     tanY,
@@ -364,27 +639,17 @@ export function buildLayeredField(graph, ring, options = {}) {
     stateCount,
     nodeCount: N,
     edgeCount,
-    // Reused across λ solves so the bisection allocates nothing.
     _dist: new Float64Array(stateCount),
     _trueLen: new Float64Array(stateCount),
     _prev: new Int32Array(stateCount),
+    _prevPhysNode: new Int32Array(stateCount),
     _done: new Uint8Array(stateCount),
     _heap: new StateHeap(Math.min(1 << 16, Math.max(4096, stateCount >> 2))),
   };
 }
 
 /**
- * Graph nodes inside a planar bounding box, to hand to buildLayeredField or
- * buildLayeredField as `nodeCandidates`.
- *
- * Building a field costs O(|V_graph|) because every node is tested against the
- * corridor, so a sweep over many candidate rings (the orientation search) would
- * otherwise pay that scan once per ring. Pay it once here over the union of the
- * candidate rings' bounds instead.
- *
- * `bounds` must already include padding for the corridor radius and for the
- * widening retries — at least ~400 m beyond the rings — or edges leaving the
- * box are silently dropped and the solve looks infeasible.
+ * Graph nodes inside a planar bounding box, to pass to buildLayeredField as `nodeCandidates`.
  */
 export function collectNodesInBounds(graph, bounds) {
   const out = [];
@@ -400,22 +665,33 @@ export function collectNodesInBounds(graph, bounds) {
 }
 
 /**
- * Exact Dijkstra on the layered field for one λ. Returns the optimal node path
- * from (start, bucket 0) to (start, bucket K) — a closed loop that walks the
- * whole shape exactly once — or null when no such path exists in the corridor.
- *
- * Edge cost (metres-equivalent, every term non-negative):
- *   L · (1 + λ + w_shape·dev/R + w_dir·(1 − cosθ))  +  w_skip·max(0, Δk − 1)·bucketLen
- * plus a stay-put transition costing w_skip·bucketLen that advances one bucket
- * without moving, which is how shape detail finer than the road network gets
- * absorbed instead of failing the solve.
+ * Exact Dijkstra on the layered field for one λ.
+ * Incorporates:
+ *  - 3-point edge deviation: (devU + 2 * devMid + devV) / 4
+ *  - cross-bucket chord direction penalty (fieldPts[k] -> fieldPts[kp])
+ *  - cross-bucket 180° reversal penalty via `_prevPhysNode` (preserved across stay-put)
+ *  - multi-stroke `isConnector` down-weighting on shape and direction terms
  */
 export function solveLayeredAtLambda(field, startNodeId, lambda) {
   if (!field || field.tooLarge || !Number.isFinite(lambda)) return null;
   const nodeIdx = field.nodeIndex.get(startNodeId);
   if (nodeIdx == null) return null;
 
-  const { K, bucketLen, corridorR, deltaMax, weightShape, weightDir, weightSkip } = field;
+  const {
+    K,
+    bucketLens,
+    bucketCumLen,
+    corridorR,
+    deltaMax,
+    weightShape,
+    weightDir,
+    weightSkip,
+    weightBacktrack,
+    backtrackPenaltyM,
+    connectorWeightScale,
+    isConnector,
+    fieldPts,
+  } = field;
   const sStart = layeredStateIndex(field, nodeIdx, 0);
   const sGoal = layeredStateIndex(field, nodeIdx, K);
   if (sStart < 0 || sGoal < 0) return null;
@@ -423,17 +699,20 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
   const dist = field._dist;
   const trueLen = field._trueLen;
   const prev = field._prev;
+  const prevPhysNode = field._prevPhysNode;
   const done = field._done;
   const heap = field._heap;
   dist.fill(Infinity);
   trueLen.fill(0);
   prev.fill(-1);
+  prevPhysNode.fill(-1);
   done.fill(0);
   heap.clear();
 
   dist[sStart] = 0;
   heap.push(sStart, 0);
   let settled = 0;
+  const startPt = fieldPts[0];
 
   while (heap.size > 0) {
     const s = heap.pop();
@@ -445,19 +724,21 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
     const ni = field.stateNode[s];
     const k = field.stateBucket[s];
     const devU = field.stateDev[s];
+    const prevNode = prevPhysNode[s];
     const baseCost = dist[s];
     const ux = field.nodeX[ni];
     const uy = field.nodeY[ni];
 
-    // Stay-put progress: the drawn shape turns inside a single road block.
+    // Stay-put progress: preserves prevPhysNode so stay-put cannot mask a U-turn.
     if (k < K) {
       const sv = layeredStateIndex(field, ni, k + 1);
       if (sv >= 0 && !done[sv]) {
-        const nd = baseCost + weightSkip * bucketLen;
+        const nd = baseCost + weightSkip * bucketLens[k];
         if (nd < dist[sv]) {
           dist[sv] = nd;
           trueLen[sv] = trueLen[s];
           prev[sv] = s;
+          prevPhysNode[sv] = prevNode;
           heap.push(sv, nd);
         }
       }
@@ -468,9 +749,15 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
     for (let e = 0; e < to.length; e++) {
       const nj = to[e];
       const L = lens[e];
-      const ex = field.nodeX[nj] - ux;
-      const ey = field.nodeY[nj] - uy;
+      const vx = field.nodeX[nj];
+      const vy = field.nodeY[nj];
+      const ex = vx - ux;
+      const ey = vy - uy;
       const eLen = Math.hypot(ex, ey) || 1;
+      const mx = 0.5 * (ux + vx);
+      const my = 0.5 * (uy + vy);
+      const backtrackCost = prevNode === nj ? (L * weightBacktrack + backtrackPenaltyM) : 0;
+
       const buckets = field.bucketsOf[nj];
       const devs = field.devOf[nj];
       const limit = k + deltaMax;
@@ -479,18 +766,67 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
         if (kp > limit) break;
         const sv = field.stateBase[nj] + j;
         if (done[sv]) continue;
-        // The terminal bucket reuses the last sub-arc's tangent.
-        const tk = kp < K ? kp : K - 1;
-        const dirPen = 1 - (ex * field.tanX[tk] + ey * field.tanY[tk]) / eLen;
-        const dev = 0.5 * (devU + devs[j]);
-        const skipped = Math.max(0, kp - k - 1) * bucketLen;
-        const cost = L * (1 + lambda + weightShape * (dev / corridorR) + weightDir * dirPen)
-          + weightSkip * skipped;
+
+        // 3-point midpoint-weighted deviation against covered bucket segments.
+        let devMid;
+        if (k === K) {
+          devMid = Math.hypot(mx - startPt[0], my - startPt[1]);
+        } else {
+          const bEnd = kp < K ? kp : K - 1;
+          devMid = Infinity;
+          for (let b = k; b <= bEnd; b++) {
+            const d = pointSegDist(mx, my, fieldPts[b], fieldPts[(b + 1) % K]);
+            if (d < devMid) devMid = d;
+          }
+        }
+        const dev = 0.25 * (devU + 2 * devMid + devs[j]);
+
+        // Cross-bucket direction penalty uses the spanned chord vector when kp > k.
+        let dirPen;
+        if (kp > k && k < K) {
+          const pA = fieldPts[k];
+          const pB = fieldPts[kp < K ? kp : 0];
+          const cdx = pB[0] - pA[0];
+          const cdy = pB[1] - pA[1];
+          const cLen = Math.hypot(cdx, cdy);
+          if (cLen > 1e-6) {
+            dirPen = 1 - (ex * cdx + ey * cdy) / (eLen * cLen);
+          } else {
+            const tk = kp < K ? kp : K - 1;
+            dirPen = 1 - (ex * field.tanX[tk] + ey * field.tanY[tk]) / eLen;
+          }
+        } else {
+          const tk = kp < K ? kp : K - 1;
+          dirPen = 1 - (ex * field.tanX[tk] + ey * field.tanY[tk]) / eLen;
+        }
+
+        // Down-weight inter-stroke connector transitions.
+        let connMult = 1;
+        if (k < K) {
+          const cEnd = kp > k ? (kp < K ? kp : K) : k + 1;
+          let connHits = 0;
+          let span = 0;
+          for (let b = k; b < cEnd; b++) {
+            span++;
+            if (isConnector[b]) connHits++;
+          }
+          if (span > 0 && connHits > 0) {
+            connMult = 1 - (connHits / span) * (1 - connectorWeightScale);
+          }
+        }
+
+        const skipped = kp > k + 1 ? (bucketCumLen[kp < K ? kp : K] - bucketCumLen[k + 1]) : 0;
+        const cost = L * (
+          1 + lambda
+          + (weightShape * connMult) * (dev / corridorR)
+          + (weightDir * connMult) * dirPen
+        ) + weightSkip * skipped + backtrackCost;
         const nd = baseCost + cost;
         if (nd < dist[sv]) {
           dist[sv] = nd;
           trueLen[sv] = trueLen[s] + L;
           prev[sv] = s;
+          prevPhysNode[sv] = ni;
           heap.push(sv, nd);
         }
       }
@@ -507,7 +843,6 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
   statePath.reverse();
   if (statePath[0] !== sStart) return null;
 
-  // Collapse stay-put transitions: they advance progress without moving.
   const nodePath = [];
   for (const s of statePath) {
     const id = field.nodeIds[field.stateNode[s]];
@@ -524,31 +859,56 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
   };
 }
 
-/** Nearest corridor node that can both start (bucket 0) and close (bucket K) the loop. */
-function pickStartNode(field, anchorXY) {
-  let bestId = null;
-  let bestD = Infinity;
+/**
+ * Top-K closable start nodes sorted by distance to anchorXY, reserving the
+ * remaining slots for spatially diverse candidates across the corridor.
+ */
+function pickStartNodes(field, anchorXY, maxK = 5) {
+  const all = [];
   for (let ni = 0; ni < field.nodeCount; ni++) {
     const buckets = field.bucketsOf[ni];
     if (buckets[0] !== 0 || buckets[buckets.length - 1] !== field.K) continue;
-    const d = Math.hypot(field.nodeX[ni] - anchorXY[0], field.nodeY[ni] - anchorXY[1]);
-    if (d < bestD) {
-      bestD = d;
-      bestId = field.nodeIds[ni];
+    const x = field.nodeX[ni];
+    const y = field.nodeY[ni];
+    all.push({
+      nodeId: field.nodeIds[ni],
+      distM: Math.hypot(x - anchorXY[0], y - anchorXY[1]),
+      x,
+      y,
+    });
+  }
+  if (all.length === 0) return [];
+  all.sort((a, b) => a.distM - b.distM);
+
+  const cap = Math.max(1, maxK | 0);
+  const picked = [];
+  const pickedSet = new Set();
+  const closestCount = Math.min(3, cap, all.length);
+  for (let i = 0; i < closestCount; i++) {
+    picked.push(all[i]);
+    pickedSet.add(all[i].nodeId);
+  }
+
+  const minSep = Math.max(30, field.corridorR * 0.35);
+  for (let i = closestCount; i < all.length && picked.length < cap; i++) {
+    const c = all[i];
+    if (picked.every((p) => Math.hypot(c.x - p.x, c.y - p.y) >= minSep)) {
+      picked.push(c);
+      pickedSet.add(c.nodeId);
     }
   }
-  return bestId == null ? null : { nodeId: bestId, distM: bestD };
+  for (let i = closestCount; i < all.length && picked.length < cap; i++) {
+    if (!pickedSet.has(all[i].nodeId)) {
+      picked.push(all[i]);
+      pickedSet.add(all[i].nodeId);
+    }
+  }
+  return picked.map(({ nodeId, distM }) => ({ nodeId, distM }));
 }
 
 /**
- * Full solve: build the corridor, then bisect λ until the route length matches
- * `targetLengthM`. Route length is monotone non-increasing in λ, so the two
- * endpoint solves bracket what this ring can achieve and the bisection needs
- * no damping, budget or rollback.
- *
- * The corridor radius is the only thing retried: too wide and the state space
- * blows past `maxStates`, too narrow and a sparse road network has no feasible
- * loop at all.
+ * Full solve: build the corridor, try Top-K closable start nodes, then bisect λ
+ * within [lambdaMin, lambdaMax] to match `targetLengthM`.
  */
 export function solveShapeRoute(graph, ring, options = {}) {
   const opt = { ...LAYERED_DEFAULTS, ...options };
@@ -561,17 +921,10 @@ export function solveShapeRoute(graph, ring, options = {}) {
   let start = null;
   let lastReason = 'no-corridor';
 
-  // Widen the corridor only when the narrow one has no feasible loop: a wider
-  // corridor always fits worse, so the first attempt that works wins. The last
-  // attempt also admits cul-de-sac nodes, which keeps sparse rural networks on
-  // this solver instead of dropping them to the fallback pipeline.
-  const attempts = [
-    { scale: 1 },
-    { scale: 1.6 },
-    { scale: 2.5 },
-    { scale: 3.6 },
-    { scale: 2.5, allowDeadEnds: true },
-  ];
+  const attempts = Array.isArray(opt.corridorAttempts) && opt.corridorAttempts.length > 0
+    ? opt.corridorAttempts
+    : DEFAULT_CORRIDOR_ATTEMPTS;
+
   let tight = null;
   for (const attempt of attempts) {
     const built = buildLayeredField(graph, ring, {
@@ -587,21 +940,28 @@ export function solveShapeRoute(graph, ring, options = {}) {
       lastReason = 'corridor-too-large';
       continue;
     }
-    const candidate = pickStartNode(built, anchorXY);
-    if (!candidate) {
+    const candidates = pickStartNodes(built, anchorXY, opt.startNodeCandidates);
+    if (candidates.length === 0) {
       lastReason = 'no-closable-start';
       continue;
     }
-    // Feasibility probe at the cheapest λ, kept as the shortest-length end of
-    // the λ family so the bisection does not pay for it twice.
-    const probe = solveLayeredAtLambda(built, candidate.nodeId, opt.lambdaMax);
-    if (!probe) {
+    let foundStart = null;
+    let foundProbe = null;
+    for (const candidate of candidates) {
+      const probe = solveLayeredAtLambda(built, candidate.nodeId, opt.lambdaMax);
+      if (probe) {
+        foundStart = candidate;
+        foundProbe = probe;
+        break;
+      }
+    }
+    if (!foundProbe) {
       lastReason = 'infeasible-loop';
       continue;
     }
     field = built;
-    start = candidate;
-    tight = probe;
+    start = foundStart;
+    tight = foundProbe;
     break;
   }
 
@@ -614,31 +974,36 @@ export function solveShapeRoute(graph, ring, options = {}) {
     return r;
   };
 
-  const loose = runAt(opt.lambdaMin);
-  if (!loose) return { ok: false, reason: 'infeasible-loop' };
+  let loose = tight;
+  let best = tight;
+  const singleLambda = Math.abs(opt.lambdaMax - opt.lambdaMin) < 1e-9 || opt.bisectSolves <= 0;
+  if (!singleLambda) {
+    loose = runAt(opt.lambdaMin);
+    if (!loose) return { ok: false, reason: 'infeasible-loop' };
 
-  const target = Number(opt.targetLengthM) || 0;
-  let best = loose;
-  if (target > 0) {
-    if (loose.lengthM <= target) {
-      best = loose;              // even the most faithful solve falls short of the target
-    } else if (tight.lengthM >= target) {
-      best = tight;              // even the shortest feasible loop overshoots
-    } else {
-      let lo = opt.lambdaMin;
-      let hi = opt.lambdaMax;
-      best = Math.abs(loose.lengthM - target) <= Math.abs(tight.lengthM - target) ? loose : tight;
-      for (let i = 0; i < opt.bisectSolves; i++) {
-        const mid = (lo + hi) / 2;
-        const r = runAt(mid);
-        if (!r) {
-          hi = mid;
-          continue;
+    const target = Number(opt.targetLengthM) || 0;
+    best = loose;
+    if (target > 0) {
+      if (loose.lengthM <= target) {
+        best = loose;
+      } else if (tight.lengthM >= target) {
+        best = tight;
+      } else {
+        let lo = opt.lambdaMin;
+        let hi = opt.lambdaMax;
+        best = Math.abs(loose.lengthM - target) <= Math.abs(tight.lengthM - target) ? loose : tight;
+        for (let i = 0; i < opt.bisectSolves; i++) {
+          const mid = (lo + hi) / 2;
+          const r = runAt(mid);
+          if (!r) {
+            hi = mid;
+            continue;
+          }
+          if (Math.abs(r.lengthM - target) < Math.abs(best.lengthM - target)) best = r;
+          if (Math.abs(r.lengthM - target) / target <= opt.lengthTolerance) break;
+          if (r.lengthM > target) lo = mid;
+          else hi = mid;
         }
-        if (Math.abs(r.lengthM - target) < Math.abs(best.lengthM - target)) best = r;
-        if (Math.abs(r.lengthM - target) / target <= opt.lengthTolerance) break;
-        if (r.lengthM > target) lo = mid;
-        else hi = mid;
       }
     }
   }
@@ -674,11 +1039,62 @@ export function solveShapeRoute(graph, ring, options = {}) {
 }
 
 /**
- * Reduce a solved node path to the waypoints handed to the normal routing
- * pipeline. Ramer–Douglas–Peucker in planar metres: every kept point is a real
- * road node, and consecutive kept points stay close enough that the router's
- * own shortest path between them reproduces the solved geometry.
- * Returns distinct waypoints (no duplicate of the start at the end).
+ * Low-resolution single-λ (K=24, λ=0.5, no bisection) layered coarse screener
+ * shared by fixed-anchor rotation/phase screening and viewport anchor search.
+ */
+export function scoreShapeRingCoarse(graph, ring, options = {}) {
+  if (!graph || typeof graph.geoToXy !== 'function' || !Array.isArray(ring) || ring.length < 3) {
+    return null;
+  }
+  let perimM = 0;
+  let prev = graph.geoToXy(ring[0][0], ring[0][1]);
+  const first = prev;
+  for (let i = 1; i < ring.length; i++) {
+    const cur = graph.geoToXy(ring[i][0], ring[i][1]);
+    perimM += Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+    prev = cur;
+  }
+  perimM += Math.hypot(first[0] - prev[0], first[1] - prev[1]);
+  if (!(perimM > 1)) return null;
+
+  const res = solveShapeRoute(graph, ring, {
+    ...options,
+    minBuckets: 24,
+    maxBuckets: 24,
+    bucketTargetM: perimM / 24,
+    lambdaMin: 0.5,
+    lambdaMax: 0.5,
+    bisectSolves: 0,
+    targetLengthM: 0,
+    corridorAttempts: COARSE_CORRIDOR_ATTEMPTS,
+  });
+  if (!res.ok) return null;
+
+  const seenEdges = new Set();
+  let totalEdges = 0;
+  for (let i = 0; i < res.nodePath.length - 1; i++) {
+    const a = String(res.nodePath[i]);
+    const b = String(res.nodePath[i + 1]);
+    if (a === b) continue;
+    totalEdges++;
+    seenEdges.add(a < b ? `${a}_${b}` : `${b}_${a}`);
+  }
+  const overlapRatio = totalEdges > 0 ? Math.max(0, 1 - seenEdges.size / totalEdges) : 0;
+  const corridorPenalty = res.corridorRadiusM > res.bucketLenM * 1.35 ? 3 : 0;
+
+  return {
+    sim: res.similarity,
+    overlapRatio,
+    score: res.similarity * 100 - overlapRatio * 25 - corridorPenalty,
+    lengthM: res.lengthM,
+    routeCoordsGeo: res.routeCoordsGeo,
+    ring,
+  };
+}
+
+/**
+ * Reduce a solved node path to waypoints handed to the routing pipeline.
+ * Ramer-Douglas-Peucker in planar metres.
  */
 export function waypointsFromSolvedPath(graph, routeCoordsGeo, options = {}) {
   const maxCount = options.maxCount ?? 28;
@@ -721,8 +1137,6 @@ export function waypointsFromSolvedPath(graph, routeCoordsGeo, options = {}) {
 
   let tolerance = options.toleranceM ?? 25;
   let wps = simplify(tolerance);
-  // Widen the tolerance until the waypoint budget is met; the solved geometry
-  // is already on-road, so dropping vertices costs little fidelity.
   for (let i = 0; i < 8 && wps.length > maxCount; i++) {
     tolerance *= 1.5;
     wps = simplify(tolerance);

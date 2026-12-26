@@ -310,6 +310,8 @@ closeTo(rotatedRing[0][1], shapeAnchor[1], 1e-9);
 
 // A route that exactly follows the ring scores ~1; a distant route scores lower.
 closeTo(shapeSimilarity([...geoRing, geoRing[0]], geoRing), 1, 0.05);
+const sparseSquareCorners = [geoRing[12], geoRing[36], geoRing[60], geoRing[84], geoRing[12]];
+assert.ok(shapeSimilarity(sparseSquareCorners, geoRing) >= 0.99, `sparse corner square sim=${shapeSimilarity(sparseSquareCorners, geoRing)}`);
 const offsetRoute = geoRing.map(([la, ln]) => [la + 0.02, ln]);
 assert.ok(shapeSimilarity(offsetRoute, geoRing) < 0.5);
 assert.equal(shapeSimilarity([], geoRing), 0);
