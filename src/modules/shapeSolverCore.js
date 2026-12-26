@@ -8,10 +8,11 @@
 import { RoadNetworkGraph, GPSArtOptimizer } from './gpsArtOptimizer.js';
 import {
   strokeToLatLngRing,
-  findOptimalViewportAnchor,
   shapeSimilarity,
   ringRouteDeviation,
+  routeOverlapRatio,
 } from './shapeRoutePlanner.js';
+import { findOptimalViewportAnchor } from './shapeViewportSearch.js';
 import {
   solveShapeRoute,
   scoreShapeRingCoarse,
@@ -24,20 +25,6 @@ const MAX_GRAPHS = 6;
 const COARSE_PAD_M = 1000;
 const RING_PAD_M = 1000;
 const DETOUR_GUESS = 1.18;
-
-// Fraction of route segments that are traversed more than once.
-function routeOverlapRatio(coords) {
-  const segSet = new Set();
-  let totalSegs = 0;
-  for (let i = 0; i < coords.length - 1; i++) {
-    const a = `${coords[i][0].toFixed(5)},${coords[i][1].toFixed(5)}`;
-    const b = `${coords[i + 1][0].toFixed(5)},${coords[i + 1][1].toFixed(5)}`;
-    if (a === b) continue;
-    totalSegs++;
-    segSet.add(a < b ? `${a}_${b}` : `${b}_${a}`);
-  }
-  return totalSegs > 0 ? Math.max(0, 1 - segSet.size / totalSegs) : 0;
-}
 
 function createAbortError() {
   return Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -90,10 +77,13 @@ export function createShapeSolverHandlers() {
         timeoutMs,
       } = payload;
 
+      const normMode = mode ? RoadNetworkGraph._normalizeTravelMode(mode) : null;
       if (graphId && graphs.has(graphId)) {
         const cached = graphs.get(graphId);
-        touchGraph(graphId, cached);
-        return formatGraphMeta(graphId, cached, true);
+        if (!normMode || cached.travelMode === normMode) {
+          touchGraph(graphId, cached);
+          return formatGraphMeta(graphId, cached, true);
+        }
       }
 
       const graph = await RoadNetworkGraph.fromOsm(centerLatLon, distM, mode, {
@@ -177,7 +167,7 @@ export function createShapeSolverHandlers() {
       return { scoredAngles };
     },
 
-    async findViewportAnchor(payload = {}) {
+    async findViewportAnchor(payload = {}, ctx = {}) {
       const {
         graphId,
         viewportBounds,
@@ -195,7 +185,11 @@ export function createShapeSolverHandlers() {
         targetM,
         graph,
         optimizer: new GPSArtOptimizer(graph),
-        options,
+        options: {
+          ...(options || {}),
+          onProgress: ctx?.onProgress,
+          signal: ctx?.signal,
+        },
       });
     },
 
@@ -212,6 +206,9 @@ export function createShapeSolverHandlers() {
         initialScaleM = null,
         travelMode = 'foot',
         direction = 'any',
+        bucketTargetM = null,
+        startNodeCandidates = null,
+        maxBuckets = null,
       } = payload;
 
       const graph = requireGraph(graphId);
@@ -265,16 +262,25 @@ export function createShapeSolverHandlers() {
           maxY: maxY + RING_PAD_M,
         });
 
-        const solved = solveShapeRoute(graph, candidateRing, {
+        const solveOpts = {
           targetLengthM: targetM,
           travelMode,
           nodeCandidates,
           trimSpurs,
-        });
+        };
+        if (Number.isFinite(bucketTargetM) && bucketTargetM > 0) solveOpts.bucketTargetM = bucketTargetM;
+        if (Number.isFinite(startNodeCandidates) && startNodeCandidates > 0) solveOpts.startNodeCandidates = startNodeCandidates;
+        if (Number.isFinite(maxBuckets) && maxBuckets > 0) solveOpts.maxBuckets = maxBuckets;
+
+        const solved = solveShapeRoute(graph, candidateRing, solveOpts);
         if (!solved.ok) {
           lastReason = solved.reason;
           if (attempt === 0) {
             scaled *= 0.8;
+            continue;
+          }
+          if (prevScale != null && Math.abs(scaled - prevScale) > 1) {
+            scaled = 0.5 * (scaled + prevScale);
             continue;
           }
           break;
@@ -346,7 +352,7 @@ export function createShapeSolverHandlers() {
           similarityPct,
           maxDevM,
           meanDevM: Math.round(res.meanDevM),
-          spurTrimmedM: 0,
+          spurTrimmedM: Math.round(res.spurTrimmedM || 0),
           keyWaypoints: wps,
           ts: [],
           ring: plainRing,

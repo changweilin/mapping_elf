@@ -17,7 +17,7 @@ import { buildWeatherPointsFromState } from './modules/weatherPointBuilder.js';
 import { platform } from './platform/index.js';
 import { computeCatchment } from './modules/catchmentEngine.js';
 import { fetchHydroData, computeHydroIndicators, computeGeometryRows } from './modules/catchmentHydro.js';
-import { GPSArtOptimizer, RoadNetworkGraph, countShapeCorners, detectRouteSpurs, needsDistanceCalibration, nextCalibratedTarget, pickShapeWaypoints, planRefinementTs, planSpurRetraction, ringRouteDeviation, rotationCandidates, selectStartFractionCandidates, selectWaypointTs, shapeSimilarity, strokeToLatLngRing, suggestWaypointCount, totalSpurLengthM, trimRouteSpurs, waypointsFromTs, isExcessiveLegDetour } from './modules/shapeRoutePlanner.js';
+import { countShapeCorners, detectRouteSpurs, needsDistanceCalibration, nextCalibratedTarget, planRefinementTs, planSpurRetraction, ringRouteDeviation, rotationCandidates, routeOverlapRatio, selectStartFractionCandidates, selectWaypointTs, shapeSimilarity, strokeToLatLngRing, suggestWaypointCount, totalSpurLengthM, waypointsFromTs, isExcessiveLegDetour } from './modules/shapeRoutePlanner.js';
 import { shapeSolverClient } from './modules/shapeSolverClient.js';
 import { getShapePresetPoints } from './modules/shapePresets.js';
 // 魔法陣 (star tool) — logic ported 1:1 from the mapping_star project.
@@ -6293,18 +6293,12 @@ async function snapRingWaypoints(ring, ts, graph = null, optimizer = null, useOs
   return { ts: kept.map((k) => k.t), wps: kept.map((k) => k.wp) };
 }
 
-// Fraction of route segments that are traversed more than once.
-function routeOverlapRatio(coords) {
-  const segSet = new Set();
-  let totalSegs = 0;
-  for (let i = 0; i < coords.length - 1; i++) {
-    const a = `${coords[i][0].toFixed(5)},${coords[i][1].toFixed(5)}`;
-    const b = `${coords[i + 1][0].toFixed(5)},${coords[i + 1][1].toFixed(5)}`;
-    if (a === b) continue;
-    totalSegs++;
-    segSet.add(a < b ? `${a}_${b}` : `${b}_${a}`);
+let _gpsArtModPromise = null;
+function ensureGpsArtModule() {
+  if (!_gpsArtModPromise) {
+    _gpsArtModPromise = import('./modules/gpsArtOptimizer.js');
   }
-  return totalSegs > 0 ? Math.max(0, 1 - segSet.size / totalSegs) : 0;
+  return _gpsArtModPromise;
 }
 
 function shouldUseFallbackOsmGraph() {
@@ -6331,6 +6325,9 @@ async function runLayeredShapePipeline({
   initialScaleM = null,
   travelMode = 'foot',
   direction = 'any',
+  bucketTargetM = null,
+  startNodeCandidates = null,
+  maxBuckets = null,
   run = null,
   onProgress = null,
 }) {
@@ -6352,6 +6349,9 @@ async function runLayeredShapePipeline({
       initialScaleM,
       travelMode,
       direction,
+      bucketTargetM,
+      startNodeCandidates,
+      maxBuckets,
     },
     {
       signal: run?.controller?.signal,
@@ -6390,11 +6390,16 @@ async function runShapePipeline(args) {
   let graph = args.graph || null;
   let optimizer = args.optimizer || null;
   if (!graph && args.fallbackOsmParams) {
+    const { RoadNetworkGraph, GPSArtOptimizer } = await ensureGpsArtModule();
     graph = await RoadNetworkGraph.fromOsm(
       args.fallbackOsmParams.centerLatLon,
       args.fallbackOsmParams.distM,
       args.travelMode,
-      { anchorGeo: args.anchor, signal: args.run?.controller?.signal }
+      {
+        anchorGeo: args.anchor,
+        useFallbackGraph: shouldUseFallbackOsmGraph(),
+        signal: args.run?.controller?.signal,
+      }
     );
     if (args.run && args.run.cancelled) return null;
     optimizer = new GPSArtOptimizer(graph);
@@ -6877,7 +6882,14 @@ async function generateShapeRoute() {
             travelMode,
           },
         },
-        { signal: controller.signal }
+        {
+          signal: controller.signal,
+          onProgress: ({ completed, total }) => {
+            if (run.cancelled) return;
+            const frac = completed / Math.max(1, total);
+            busyTask.set({ progress: 35 + Math.round(frac * 9) });
+          },
+        }
       );
 
       anchor = optRes.anchor;
@@ -6893,9 +6905,9 @@ async function generateShapeRoute() {
     await waitIfLoadPaused(run);
     if (run.cancelled) return;
 
-    // The first SHAPE_ANGLE_SHORTLIST candidates are all solved and the lowest
-    // objectiveScore wins; beyond that it reverts to first-success so a long
-    // ranked anchor list from findViewportAnchor stays cheap.
+    // Pass 1 runs the Worker layered solver across all candidates first so a
+    // single failing candidate never triggers main-thread Overpass/OSRM fallback.
+    // Pass 2 only loads the legacy graph once if every layered attempt failed.
     const tryPipelineWithCandidates = async (candidateList, currentGraphId, currentGraphParams, progressBase = 48, progressSpan = 47) => {
       let best = null;
       for (let cIdx = 0; cIdx < candidateList.length; cIdx++) {
@@ -6903,7 +6915,7 @@ async function generateShapeRoute() {
         const item = candidateList[cIdx];
         const candAnchor = item.cand || item.anchor || item;
         const candAngle = item.angleDeg != null ? item.angleDeg : bestAngleDeg;
-        const sol = await runShapePipeline({
+        const sol = await runLayeredShapePipeline({
           strokePts,
           anchor: candAnchor,
           targetM,
@@ -6912,7 +6924,6 @@ async function generateShapeRoute() {
           strokes: strokesSnapshot,
           trimSpurs,
           graphId: currentGraphId,
-          fallbackOsmParams: currentGraphParams,
           travelMode,
           direction,
           run,
@@ -6931,6 +6942,62 @@ async function generateShapeRoute() {
           if (cIdx + 1 >= SHAPE_ANGLE_SHORTLIST) return best;
         }
       }
+      if (best || run.cancelled) return best;
+
+      // Pass 2: Legacy fallback (loads road graph once on the main thread).
+      let legacyGraph = null;
+      let legacyOptimizer = null;
+      if (currentGraphParams) {
+        const { RoadNetworkGraph, GPSArtOptimizer } = await ensureGpsArtModule();
+        legacyGraph = await RoadNetworkGraph.fromOsm(
+          currentGraphParams.centerLatLon,
+          currentGraphParams.distM,
+          travelMode,
+          {
+            anchorGeo: currentGraphParams.anchorGeo || anchor,
+            useFallbackGraph,
+            signal: controller.signal,
+          }
+        );
+        if (run.cancelled) return null;
+        legacyOptimizer = new GPSArtOptimizer(legacyGraph);
+      }
+
+      for (let cIdx = 0; cIdx < candidateList.length; cIdx++) {
+        if (run.cancelled) return best;
+        const item = candidateList[cIdx];
+        const candAnchor = item.cand || item.anchor || item;
+        const candAngle = item.angleDeg != null ? item.angleDeg : bestAngleDeg;
+        const sol = await runHighFidelityShapePipeline({
+          strokePts,
+          anchor: candAnchor,
+          targetM,
+          rotationDeg: candAngle,
+          startFraction: item.startFraction ?? null,
+          strokes: strokesSnapshot,
+          trimSpurs,
+          graph: legacyGraph,
+          optimizer: legacyOptimizer,
+          travelMode,
+          direction,
+          run,
+          onProgress: ({ detail, progress }) => {
+            busyTask.set({
+              detail,
+              progress: progressBase + Math.round(progress * progressSpan),
+            });
+          },
+        });
+        if (sol && sol.keyWaypoints && sol.keyWaypoints.length >= 3) {
+          sol.solver = 'legacy';
+          sol.graph = legacyGraph;
+          sol.anchor = candAnchor;
+          sol.optimalAngleDeg = candAngle;
+          sol.optimalStartFraction = item.startFraction ?? sol.optimalStartFraction ?? 0;
+          if (!best || sol.objectiveScore < best.objectiveScore) best = sol;
+          if (cIdx + 1 >= SHAPE_ANGLE_SHORTLIST) return best;
+        }
+      }
       return best;
     };
 
@@ -6940,6 +7007,7 @@ async function generateShapeRoute() {
         ? angleShortlist
         : [{ cand: anchor, angleDeg: bestAngleDeg, startFraction: null }]);
 
+    let activeCandidates = initialCandidates;
     let solution = await tryPipelineWithCandidates(initialCandidates, graphId, graphParams);
 
     // If initial search range could not produce a valid route, automatically expand search range
@@ -7006,7 +7074,14 @@ async function generateShapeRoute() {
             expandedSearch: true,
           },
         },
-        { signal: controller.signal }
+        {
+          signal: controller.signal,
+          onProgress: ({ completed, total }) => {
+            if (run.cancelled) return;
+            const frac = completed / Math.max(1, total);
+            busyTask.set({ progress: 68 + Math.round(frac * 6) });
+          },
+        }
       );
 
       const expandedCandidates = expandedOptRes.rankedCandidates && expandedOptRes.rankedCandidates.length > 0
@@ -7015,6 +7090,7 @@ async function generateShapeRoute() {
 
       solution = await tryPipelineWithCandidates(expandedCandidates, expandedGraphId, expandedGraphParams, 75, 23);
       if (solution) {
+        activeCandidates = expandedCandidates;
         graphId = expandedGraphId;
         graphParams = expandedGraphParams;
         anchor = solution.anchor;
@@ -7040,6 +7116,10 @@ async function generateShapeRoute() {
     solution.travelMode = travelMode;
     solution.direction = direction;
     solution.autoViewportAnchor = !targetWp;
+    solution.candidatePool = activeCandidates.slice(0, 8);
+    solution.triedCandidateCount = Math.min(activeCandidates.length, SHAPE_ANGLE_SHORTLIST);
+    solution.refineLevel = 0;
+    solution.angleTol = angleTol;
     lastShapeOptimizationResult = solution;
 
     if (solution.searchExpanded) {
@@ -7197,21 +7277,61 @@ async function iterateShapeRoute() {
       targetM
     );
 
+    let nextAnchor = anchor;
+    let nextAngleDeg = prev.optimalAngleDeg || 0;
+    let nextStartFraction = prev.optimalStartFraction ?? null;
+    let nextTriedCount = prev.triedCandidateCount ?? 0;
+    let nextRefineLevel = prev.refineLevel ?? 0;
+    let bucketTargetM = null;
+    let startNodeCandidates = null;
+    const candidatePool = Array.isArray(prev.candidatePool) ? prev.candidatePool : [];
+    const angleTol = prev.angleTol ?? 0;
+
+    if (prev.solver === 'layered') {
+      if (nextTriedCount < candidatePool.length) {
+        const nextCand = candidatePool[nextTriedCount];
+        nextTriedCount += 1;
+        nextAnchor = nextCand.cand || nextCand.anchor || anchor;
+        nextAngleDeg = nextCand.angleDeg != null ? nextCand.angleDeg : nextAngleDeg;
+        nextStartFraction = nextCand.startFraction ?? nextStartFraction;
+      } else {
+        if (nextRefineLevel === 0) {
+          bucketTargetM = 52;
+          startNodeCandidates = 8;
+        } else {
+          bucketTargetM = 42;
+          startNodeCandidates = 10;
+          if (angleTol > 0) {
+            nextAngleDeg += nextRefineLevel % 2 === 1 ? 6 : -6;
+          }
+        }
+        nextRefineLevel += 1;
+      }
+    }
+
+    let prevOptimizer = null;
+    if (prev.graph) {
+      const { GPSArtOptimizer } = await ensureGpsArtModule();
+      prevOptimizer = new GPSArtOptimizer(prev.graph);
+    }
+
     const solution = await runShapePipeline({
       strokePts,
-      anchor,
+      anchor: nextAnchor,
       targetM,
-      rotationDeg: prev.optimalAngleDeg || 0,
-      startFraction: prev.optimalStartFraction ?? null,
+      rotationDeg: nextAngleDeg,
+      startFraction: nextStartFraction,
       strokes: prev.strokes || null,
       trimSpurs,
       graphId: loaded.graphId,
       fallbackOsmParams: graphParams,
       graph: prev.graph || null,
-      optimizer: prev.graph ? new GPSArtOptimizer(prev.graph) : null,
-      initialScaleM: calibratedScale,
+      optimizer: prevOptimizer,
+      initialScaleM: prev.solver === 'layered' ? null : calibratedScale,
       travelMode,
       direction,
+      bucketTargetM,
+      startNodeCandidates,
       run,
       onProgress: ({ detail, progress }) => {
         busyTask.set({
@@ -7227,12 +7347,16 @@ async function iterateShapeRoute() {
       solution.graphId = loaded.graphId;
       solution.graphParams = graphParams;
       solution.targetM = targetM;
-      solution.anchor = anchor;
+      solution.anchor = nextAnchor;
       solution.strokePts = strokePts;
       solution.strokes = prev.strokes || null;
       solution.trimSpurs = trimSpurs;
       solution.travelMode = travelMode;
       solution.direction = direction;
+      solution.candidatePool = candidatePool;
+      solution.triedCandidateCount = nextTriedCount;
+      solution.refineLevel = nextRefineLevel;
+      solution.angleTol = angleTol;
 
       const simGain = solution.similarityPct - prev.similarityPct;
       const newLenDiff = Math.abs(solution.actualLengthM - targetM);
@@ -7247,6 +7371,10 @@ async function iterateShapeRoute() {
         showNotification(`已持續迭代更新最佳解 (相似度 ${solution.similarityPct}%)`, 'success', 2500);
       } else {
         prev.iteration = solution.iteration;
+        prev.candidatePool = candidatePool;
+        prev.triedCandidateCount = nextTriedCount;
+        prev.refineLevel = nextRefineLevel;
+        prev.angleTol = angleTol;
         showNotification(`迭代完成，目前已為最高相似度最佳解 (${prev.similarityPct}%)`, 'info', 2500);
       }
     }
@@ -7261,6 +7389,9 @@ async function iterateShapeRoute() {
       ];
       if (active.direction && active.direction !== 'any') {
         rows.push(['前進方向', active.direction === 'cw' ? '順' : '逆']);
+      }
+      if (Number.isFinite(active.meanDevM)) {
+        rows.push(['平均偏差', formatDistance(active.meanDevM)]);
       }
       if (Number.isFinite(active.maxDevM)) {
         rows.push(['最大偏差', formatDistance(active.maxDevM)]);
@@ -7343,6 +7474,7 @@ async function snapShapeWaypoints(ring, ts, anchor = null, travelMode = 'foot') 
 
   const graph = lastShapeOptimizationResult?.graph || null;
   if (graph) {
+    const { GPSArtOptimizer } = await ensureGpsArtModule();
     const optimizer = new GPSArtOptimizer(graph);
     snappedPts = (snappedPts || raw).map((pt, i) => {
       const basePt = (i === 0 && anchor) ? [anchor[0], anchor[1]] : pt;

@@ -12,7 +12,15 @@
  * Everything runs in the graph's local planar XY metres — graph.geoToXy /
  * graph.xyToGeo are the only geo boundary.
  */
-import { resampleClosedStroke, ringRouteDeviation, shapeSimilarity } from './shapeGeometry.js';
+import {
+  resampleClosedStroke,
+  ringRouteDeviation,
+  shapeSimilarity,
+  detectRouteSpurs,
+  totalSpurLengthM,
+  trimRouteSpurs,
+} from './shapeGeometry.js';
+import { totalDistance } from './utils.js';
 
 export const LAYERED_DEFAULTS = {
   bucketTargetM: 72,          // nominal shape arc length per progress bucket
@@ -363,17 +371,24 @@ function buildAdaptiveFieldPoints(ringXY, perimM, opt, connectorSegments) {
   }
   const hasLonger = Math.max(...segLen) > 20;
   for (let r = 0; r < extra; r++) {
-    let bestM = -1;
-    let bestScore = -1;
+    let bestPreferredM = -1;
+    let bestPreferredScore = -1;
+    let bestFallbackM = -1;
+    let bestFallbackScore = -1;
     for (let m = 0; m < M; m++) {
       const nextSubLen = segLen[m] / (counts[m] + 1);
-      if (hasLonger && nextSubLen < 10 && bestM >= 0) continue;
       const score = segWeight[m] / counts[m];
-      if (score > bestScore) {
-        bestScore = score;
-        bestM = m;
+      if (!hasLonger || nextSubLen >= 10) {
+        if (score > bestPreferredScore) {
+          bestPreferredScore = score;
+          bestPreferredM = m;
+        }
+      } else if (score > bestFallbackScore) {
+        bestFallbackScore = score;
+        bestFallbackM = m;
       }
     }
+    const bestM = bestPreferredM >= 0 ? bestPreferredM : bestFallbackM;
     if (bestM < 0) break;
     counts[bestM]++;
   }
@@ -626,6 +641,7 @@ export function buildLayeredField(graph, ring, options = {}) {
     tanY,
     nodeIndex,
     nodeIds,
+    isSubNode: Uint8Array.from(nodeIds, (id) => (isSyntheticSubNodeId(id) ? 1 : 0)),
     nodeX: Float64Array.from(nodeXs),
     nodeY: Float64Array.from(nodeYs),
     bucketsOf,
@@ -643,6 +659,7 @@ export function buildLayeredField(graph, ring, options = {}) {
     _trueLen: new Float64Array(stateCount),
     _prev: new Int32Array(stateCount),
     _prevPhysNode: new Int32Array(stateCount),
+    _inReversal: new Uint8Array(stateCount),
     _done: new Uint8Array(stateCount),
     _heap: new StateHeap(Math.min(1 << 16, Math.max(4096, stateCount >> 2))),
   };
@@ -700,12 +717,15 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
   const trueLen = field._trueLen;
   const prev = field._prev;
   const prevPhysNode = field._prevPhysNode;
+  const inReversal = field._inReversal;
+  const isSubNode = field.isSubNode;
   const done = field._done;
   const heap = field._heap;
   dist.fill(Infinity);
   trueLen.fill(0);
   prev.fill(-1);
   prevPhysNode.fill(-1);
+  inReversal.fill(0);
   done.fill(0);
   heap.clear();
 
@@ -725,11 +745,13 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
     const k = field.stateBucket[s];
     const devU = field.stateDev[s];
     const prevNode = prevPhysNode[s];
+    const curReversal = inReversal[s];
+    const curIsSub = isSubNode[ni] === 1;
     const baseCost = dist[s];
     const ux = field.nodeX[ni];
     const uy = field.nodeY[ni];
 
-    // Stay-put progress: preserves prevPhysNode so stay-put cannot mask a U-turn.
+    // Stay-put progress: preserves prevPhysNode and inReversal so stay-put cannot mask a U-turn.
     if (k < K) {
       const sv = layeredStateIndex(field, ni, k + 1);
       if (sv >= 0 && !done[sv]) {
@@ -739,6 +761,7 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
           trueLen[sv] = trueLen[s];
           prev[sv] = s;
           prevPhysNode[sv] = prevNode;
+          inReversal[sv] = curReversal;
           heap.push(sv, nd);
         }
       }
@@ -756,28 +779,36 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
       const eLen = Math.hypot(ex, ey) || 1;
       const mx = 0.5 * (ux + vx);
       const my = 0.5 * (uy + vy);
-      const backtrackCost = prevNode === nj ? (L * weightBacktrack + backtrackPenaltyM) : 0;
+      const isDirectReverse = prevNode === nj;
+      const isContinuingSubReversal = !isDirectReverse && curIsSub && curReversal === 1;
+      const backtrackCost = isDirectReverse
+        ? (L * weightBacktrack + backtrackPenaltyM)
+        : (isContinuingSubReversal ? L * weightBacktrack : 0);
+      const nextReversal = ((isDirectReverse || isContinuingSubReversal) && isSubNode[nj] === 1) ? 1 : 0;
 
       const buckets = field.bucketsOf[nj];
       const devs = field.devOf[nj];
       const limit = k + deltaMax;
+      let midScanEnd = k - 1;
+      let runningDevMid = Infinity;
       for (let j = lowerBound(buckets, k); j < buckets.length; j++) {
         const kp = buckets[j];
         if (kp > limit) break;
         const sv = field.stateBase[nj] + j;
         if (done[sv]) continue;
 
-        // 3-point midpoint-weighted deviation against covered bucket segments.
+        // 3-point midpoint-weighted deviation against covered bucket segments (incremental).
         let devMid;
         if (k === K) {
           devMid = Math.hypot(mx - startPt[0], my - startPt[1]);
         } else {
           const bEnd = kp < K ? kp : K - 1;
-          devMid = Infinity;
-          for (let b = k; b <= bEnd; b++) {
-            const d = pointSegDist(mx, my, fieldPts[b], fieldPts[(b + 1) % K]);
-            if (d < devMid) devMid = d;
+          while (midScanEnd < bEnd) {
+            midScanEnd++;
+            const d = pointSegDist(mx, my, fieldPts[midScanEnd], fieldPts[(midScanEnd + 1) % K]);
+            if (d < runningDevMid) runningDevMid = d;
           }
+          devMid = runningDevMid;
         }
         const dev = 0.25 * (devU + 2 * devMid + devs[j]);
 
@@ -827,6 +858,7 @@ export function solveLayeredAtLambda(field, startNodeId, lambda) {
           trueLen[sv] = trueLen[s] + L;
           prev[sv] = s;
           prevPhysNode[sv] = ni;
+          inReversal[sv] = nextReversal;
           heap.push(sv, nd);
         }
       }
@@ -925,12 +957,16 @@ export function solveShapeRoute(graph, ring, options = {}) {
     ? opt.corridorAttempts
     : DEFAULT_CORRIDOR_ATTEMPTS;
 
-  let tight = null;
+  const singleLambda = Math.abs(opt.lambdaMax - opt.lambdaMin) < 1e-9 || opt.bisectSolves <= 0;
+  const probeLambda = singleLambda ? opt.lambdaMax : opt.lambdaMin;
+  let loose = null;
+  let usedAllowDeadEnds = false;
   for (const attempt of attempts) {
+    const attemptAllowDeadEnds = attempt.allowDeadEnds ?? opt.allowDeadEnds;
     const built = buildLayeredField(graph, ring, {
       ...opt,
       corridorScale: attempt.scale,
-      allowDeadEnds: attempt.allowDeadEnds ?? opt.allowDeadEnds,
+      allowDeadEnds: attemptAllowDeadEnds,
     });
     if (!built) {
       lastReason = 'no-corridor';
@@ -948,7 +984,7 @@ export function solveShapeRoute(graph, ring, options = {}) {
     let foundStart = null;
     let foundProbe = null;
     for (const candidate of candidates) {
-      const probe = solveLayeredAtLambda(built, candidate.nodeId, opt.lambdaMax);
+      const probe = solveLayeredAtLambda(built, candidate.nodeId, probeLambda);
       if (probe) {
         foundStart = candidate;
         foundProbe = probe;
@@ -961,11 +997,12 @@ export function solveShapeRoute(graph, ring, options = {}) {
     }
     field = built;
     start = foundStart;
-    tight = foundProbe;
+    loose = foundProbe;
+    usedAllowDeadEnds = Boolean(attemptAllowDeadEnds);
     break;
   }
 
-  if (!field || !start || !tight) return { ok: false, reason: lastReason };
+  if (!field || !start || !loose) return { ok: false, reason: lastReason };
 
   let solveCount = 1;
   const runAt = (lambda) => {
@@ -974,19 +1011,15 @@ export function solveShapeRoute(graph, ring, options = {}) {
     return r;
   };
 
-  let loose = tight;
-  let best = tight;
-  const singleLambda = Math.abs(opt.lambdaMax - opt.lambdaMin) < 1e-9 || opt.bisectSolves <= 0;
+  let tight = loose;
+  let best = loose;
   if (!singleLambda) {
-    loose = runAt(opt.lambdaMin);
-    if (!loose) return { ok: false, reason: 'infeasible-loop' };
-
     const target = Number(opt.targetLengthM) || 0;
-    best = loose;
-    if (target > 0) {
-      if (loose.lengthM <= target) {
-        best = loose;
-      } else if (tight.lengthM >= target) {
+    if (target > 0 && loose.lengthM > target * (1 + opt.lengthTolerance)) {
+      tight = runAt(opt.lambdaMax);
+      if (!tight) return { ok: false, reason: 'infeasible-loop' };
+
+      if (tight.lengthM >= target) {
         best = tight;
       } else {
         let lo = opt.lambdaMin;
@@ -1008,12 +1041,26 @@ export function solveShapeRoute(graph, ring, options = {}) {
     }
   }
 
-  const routeCoordsGeo = [];
+  let routeCoordsGeo = [];
   for (const id of best.nodePath) {
     const n = graph.nodes.get(id);
     if (n) routeCoordsGeo.push([n.lat, n.lng]);
   }
   if (routeCoordsGeo.length < 3) return { ok: false, reason: 'degenerate-path' };
+
+  let finalLengthM = best.lengthM;
+  let spurTrimmedM = 0;
+  if (opt.trimSpurs !== false && usedAllowDeadEnds) {
+    const spurs = detectRouteSpurs(routeCoordsGeo);
+    if (spurs.length > 0) {
+      const trimmed = trimRouteSpurs(routeCoordsGeo, spurs);
+      if (trimmed.length >= 3 && trimmed.length < routeCoordsGeo.length) {
+        routeCoordsGeo = trimmed;
+        finalLengthM = totalDistance(routeCoordsGeo);
+        spurTrimmedM = totalSpurLengthM(spurs);
+      }
+    }
+  }
 
   const dev = ringRouteDeviation(ring, routeCoordsGeo, { bidirectional: true });
 
@@ -1021,7 +1068,8 @@ export function solveShapeRoute(graph, ring, options = {}) {
     ok: true,
     routeCoordsGeo,
     nodePath: best.nodePath,
-    lengthM: best.lengthM,
+    lengthM: finalLengthM,
+    spurTrimmedM,
     lambda: best.lambda,
     meanDevM: dev.meanM,
     maxDevM: dev.maxM,

@@ -20,11 +20,6 @@ export default defineConfig(({ mode }) => ({
               priority: 10,
             },
             {
-              name: 'shape',
-              test: /src[\\/]modules[\\/](shape[^\\/]*|gpsArtOptimizer)\.js$/,
-              priority: 10,
-            },
-            {
               name: 'leaflet',
               test: /node_modules[\\/]leaflet/,
               priority: 30,

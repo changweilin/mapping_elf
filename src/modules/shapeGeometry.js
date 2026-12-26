@@ -137,23 +137,47 @@ function computeSegmentDeviations(ring, routeCoords, options = {}) {
   }
   const meanRadiusM = sumRadius / ringXY.length;
 
+  const connMask =
+    Array.isArray(ring.connectorSegments) && ring.connectorSegments.length === ringXY.length
+      ? ring.connectorSegments
+      : null;
+  const ringN = ringXY.length;
+  const CONN_WEIGHT = 0.15;
+
   let ringToRouteMaxM = 0;
+  let allRingToRouteMaxM = 0;
+  let hasNonConnRing = false;
   let sumRing = 0;
   let sumSqRing = 0;
-  for (const q of ringXY) {
+  let weightRing = 0;
+  for (let idx = 0; idx < ringN; idx++) {
+    const q = ringXY[idx];
     let best = Infinity;
     for (let i = 0; i < routeXY.length - 1; i++) {
       const d = pointSegDistXY(q, routeXY[i], routeXY[i + 1]);
       if (d < best) best = d;
     }
-    if (best > ringToRouteMaxM) ringToRouteMaxM = best;
-    sumRing += best;
-    sumSqRing += best * best;
+    const isConnVertex = connMask
+      ? Boolean(connMask[(idx - 1 + ringN) % ringN] && connMask[idx])
+      : false;
+    const w = isConnVertex ? CONN_WEIGHT : 1;
+    if (best > allRingToRouteMaxM) allRingToRouteMaxM = best;
+    if (!isConnVertex) {
+      hasNonConnRing = true;
+      if (best > ringToRouteMaxM) ringToRouteMaxM = best;
+    }
+    sumRing += w * best;
+    sumSqRing += w * best * best;
+    weightRing += w;
   }
-  const meanRingToRoute = sumRing / ringXY.length;
-  const rmsRingToRoute = Math.sqrt(sumSqRing / ringXY.length);
+  if (!hasNonConnRing) ringToRouteMaxM = allRingToRouteMaxM;
+  const denomRing = weightRing > 0 ? weightRing : ringN;
+  const meanRingToRoute = sumRing / denomRing;
+  const rmsRingToRoute = Math.sqrt(sumSqRing / denomRing);
 
   let routeToRingMaxM = 0;
+  let allRouteToRingMaxM = 0;
+  let hasNonConnRoute = false;
   let meanRouteToRing = 0;
   let rmsRouteToRing = 0;
   if (options.bidirectional) {
@@ -186,20 +210,34 @@ function computeSegmentDeviations(ring, routeCoords, options = {}) {
 
     let sumRoute = 0;
     let sumSqRoute = 0;
+    let weightRoute = 0;
     for (const q of evalRouteXY) {
       let best = Infinity;
-      for (let i = 0; i < ringXY.length; i++) {
+      let bestSegIdx = 0;
+      for (let i = 0; i < ringN; i++) {
         const a = ringXY[i];
-        const b = ringXY[(i + 1) % ringXY.length];
+        const b = ringXY[(i + 1) % ringN];
         const d = pointSegDistXY(q, a, b);
-        if (d < best) best = d;
+        if (d < best) {
+          best = d;
+          bestSegIdx = i;
+        }
       }
-      if (best > routeToRingMaxM) routeToRingMaxM = best;
-      sumRoute += best;
-      sumSqRoute += best * best;
+      const isConnSeg = connMask ? Boolean(connMask[bestSegIdx]) : false;
+      const w = isConnSeg ? CONN_WEIGHT : 1;
+      if (best > allRouteToRingMaxM) allRouteToRingMaxM = best;
+      if (!isConnSeg) {
+        hasNonConnRoute = true;
+        if (best > routeToRingMaxM) routeToRingMaxM = best;
+      }
+      sumRoute += w * best;
+      sumSqRoute += w * best * best;
+      weightRoute += w;
     }
-    meanRouteToRing = sumRoute / evalRouteXY.length;
-    rmsRouteToRing = Math.sqrt(sumSqRoute / evalRouteXY.length);
+    if (!hasNonConnRoute) routeToRingMaxM = allRouteToRingMaxM;
+    const denomRoute = weightRoute > 0 ? weightRoute : evalRouteXY.length;
+    meanRouteToRing = sumRoute / denomRoute;
+    rmsRouteToRing = Math.sqrt(sumSqRoute / denomRoute);
   }
 
   const maxM = options.bidirectional ? Math.max(ringToRouteMaxM, routeToRingMaxM) : ringToRouteMaxM;
@@ -357,4 +395,44 @@ export function shapeSimilarity(routeCoords, ring) {
   }
 
   return Math.max(0, Math.min(1, sim));
+}
+
+/**
+ * Detects if a routed navigation leg between two adjacent setting points is far
+ * greater than their Euclidean/straight-line distance (e.g. crossing an uncrossable
+ * barrier, river without bridge, or entering highway interchange detours).
+ */
+export function isExcessiveLegDetour(straightDistM, routeDistM, options = {}) {
+  if (!(routeDistM > 0) || !(straightDistM > 0)) return false;
+  const excess = routeDistM - straightDistM;
+  if (excess <= 0) return false;
+
+  // Normal short neighborhood street turns (< 250m route distance and < 180m excess)
+  // are standard city block walking paths, not excessive highway or physical barrier detours.
+  if (routeDistM < 250 && excess < 180) return false;
+
+  const maxRatio = options.maxRatio ?? 3.2;
+  const minExcessM = options.minExcessM ?? 250;
+  const ratio = routeDistM / straightDistM;
+
+  if (ratio > maxRatio && excess > minExcessM) return true;
+  if (ratio >= 5.0 && excess > 180) return true;
+  if (excess > 500 && ratio > 2.2) return true;
+
+  return false;
+}
+
+/** Fraction of route segments that are traversed more than once. */
+export function routeOverlapRatio(coords) {
+  if (!Array.isArray(coords) || coords.length < 2) return 0;
+  const segSet = new Set();
+  let totalSegs = 0;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const a = `${coords[i][0].toFixed(5)},${coords[i][1].toFixed(5)}`;
+    const b = `${coords[i + 1][0].toFixed(5)},${coords[i + 1][1].toFixed(5)}`;
+    if (a === b) continue;
+    totalSegs++;
+    segSet.add(a < b ? `${a}_${b}` : `${b}_${a}`);
+  }
+  return totalSegs > 0 ? Math.max(0, 1 - segSet.size / totalSegs) : 0;
 }

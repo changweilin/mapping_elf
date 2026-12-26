@@ -40,6 +40,7 @@ export function createShapeSolverClient({ workerFactory } = {}) {
     if (current) {
       current.onmessage = null;
       current.onerror = null;
+      current.onmessageerror = null;
       current.terminate();
     }
   }
@@ -79,6 +80,12 @@ export function createShapeSolverClient({ workerFactory } = {}) {
 
     instance.onerror = (event) => {
       const err = new Error(event?.message || 'Shape solver worker crashed');
+      resetWorker();
+      rejectAllPending(err);
+    };
+
+    instance.onmessageerror = () => {
+      const err = new Error('Shape solver worker message error');
       resetWorker();
       rejectAllPending(err);
     };

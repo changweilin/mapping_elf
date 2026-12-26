@@ -61,6 +61,8 @@ const PREFERENCE_STATE_KEYS = [
   'mappingElf_shapeRouteDistanceKm',
   'mappingElf_shapeRouteAngleTolDeg',
   'mappingElf_shapeRouteTrimSpurs',
+  'mappingElf_shapeRouteMode',
+  'mappingElf_shapeRouteDirection',
   'mappingElf_starSettings',
 ];
 

@@ -8,12 +8,66 @@
  * 3. GPSArtOptimizer: 2-core smart snapping, corridor-guided A* matching, and hairpin pruning.
  */
 
+import { isExcessiveLegDetour } from './shapeGeometry.js';
+
+export { isExcessiveLegDetour };
 export const M_PER_DEG_LAT = 111320;
 
 // In-memory LRU cache for downloaded OSM road network graphs (spatial containment)
 const _osmGraphCache = new Map();
 const MAX_OSM_CACHE_ENTRIES = 8;
 let _osmCacheSeq = 0;
+
+function createAbortError() {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function createAbortScope(timeoutMs, externalSignal = null) {
+  const controller = new AbortController();
+  let timer = null;
+  let onExternalAbort = null;
+
+  const cleanup = () => {
+    if (timer != null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (externalSignal && onExternalAbort && typeof externalSignal.removeEventListener === 'function') {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+      onExternalAbort = null;
+    }
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason || createAbortError());
+    } else if (typeof externalSignal.addEventListener === 'function') {
+      onExternalAbort = () => {
+        cleanup();
+        controller.abort(externalSignal.reason || createAbortError());
+      };
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  if (timeoutMs != null && timeoutMs > 0 && !controller.signal.aborted) {
+    timer = setTimeout(() => {
+      cleanup();
+      controller.abort(createAbortError());
+    }, timeoutMs);
+  }
+
+  return {
+    signal: controller.signal,
+    abort: (reason) => {
+      cleanup();
+      if (!controller.signal.aborted) controller.abort(reason || createAbortError());
+    },
+    cleanup,
+  };
+}
 
 /**
  * 2D KD-Tree for fast nearest-neighbor lookups in planar metric space O(log N).
@@ -101,31 +155,6 @@ export class KDTree2D {
     search(this.root);
     return results;
   }
-}
-
-/**
- * Detects if a routed navigation leg between two adjacent setting points is far
- * greater than their Euclidean/straight-line distance (e.g. crossing an uncrossable
- * barrier, river without bridge, or entering highway interchange detours).
- */
-export function isExcessiveLegDetour(straightDistM, routeDistM, options = {}) {
-  if (!(routeDistM > 0) || !(straightDistM > 0)) return false;
-  const excess = routeDistM - straightDistM;
-  if (excess <= 0) return false;
-
-  // Normal short neighborhood street turns (< 250m route distance and < 180m excess)
-  // are standard city block walking paths, not excessive highway or physical barrier detours.
-  if (routeDistM < 250 && excess < 180) return false;
-
-  const maxRatio = options.maxRatio ?? 3.2;
-  const minExcessM = options.minExcessM ?? 250;
-  const ratio = routeDistM / straightDistM;
-
-  if (ratio > maxRatio && excess > minExcessM) return true;
-  if (ratio >= 5.0 && excess > 180) return true;
-  if (excess > 500 && ratio > 2.2) return true;
-
-  return false;
 }
 
 /**
@@ -276,6 +305,7 @@ export class RoadNetworkGraph {
       if (hasIncomingHw) node.highway = attrs.highway;
       if (attrs.hasExplicitFoot != null) node.hasExplicitFoot = Boolean(attrs.hasExplicitFoot);
       if (attrs.hasExplicitBike != null) node.hasExplicitBike = Boolean(attrs.hasExplicitBike);
+      if (attrs.isSlowOrFrontage != null) node.isSlowOrFrontage = Boolean(attrs.isSlowOrFrontage);
       if (attrs.isExpressway != null) node.isExpressway = Boolean(attrs.isExpressway);
       if (attrs.isHighway != null) node.isHighway = Boolean(attrs.isHighway);
       if (attrs.isElevated != null) node.isElevated = Boolean(attrs.isElevated);
@@ -291,9 +321,16 @@ export class RoadNetworkGraph {
       }
       if (attrs.hasExplicitFoot != null) node.hasExplicitFoot = Boolean(node.hasExplicitFoot || attrs.hasExplicitFoot);
       if (attrs.hasExplicitBike != null) node.hasExplicitBike = Boolean(node.hasExplicitBike || attrs.hasExplicitBike);
-      if (attrs.isExpressway != null) node.isExpressway = Boolean(node.isExpressway && attrs.isExpressway);
-      if (attrs.isHighway != null) node.isHighway = Boolean(node.isHighway && attrs.isHighway);
-      if (attrs.isElevated != null) node.isElevated = Boolean(node.isElevated && attrs.isElevated);
+      if (attrs.isSlowOrFrontage != null) node.isSlowOrFrontage = Boolean(node.isSlowOrFrontage || attrs.isSlowOrFrontage);
+      if (hasIncomingHw || attrs._hasWayAttrs) {
+        node.isExpressway = Boolean(node.isExpressway && Boolean(attrs.isExpressway));
+        node.isHighway = Boolean(node.isHighway && Boolean(attrs.isHighway));
+        node.isElevated = Boolean(node.isElevated && Boolean(attrs.isElevated));
+      } else {
+        if (attrs.isExpressway != null) node.isExpressway = Boolean(node.isExpressway && attrs.isExpressway);
+        if (attrs.isHighway != null) node.isHighway = Boolean(node.isHighway && attrs.isHighway);
+        if (attrs.isElevated != null) node.isElevated = Boolean(node.isElevated && attrs.isElevated);
+      }
     }
     if (attrs.allowedModes) {
       if (!node.allowedModes) node.allowedModes = new Set();
@@ -331,25 +368,27 @@ export class RoadNetworkGraph {
 
     const hw = node.highway || '';
     if (mode === 'foot') {
+      const hasFootAccess = Boolean(node.hasExplicitFoot || node.isSlowOrFrontage);
       if (hw === 'motorway' || hw === 'motorway_link') return false;
-      if ((hw === 'trunk' || hw === 'trunk_link') && !node.hasExplicitFoot) return false;
-      if (node.isExpressway && !node.hasExplicitFoot) return false;
-      if (node.isHighway && !node.hasExplicitFoot) return false;
-      if (hw.endsWith('_link') && (hw === 'primary_link' || node.isElevated) && !node.hasExplicitFoot) return false;
-      if (node.isElevated && (hw === 'primary' || hw === 'trunk') && !node.hasExplicitFoot) return false;
+      if ((hw === 'trunk' || hw === 'trunk_link') && !hasFootAccess) return false;
+      if (node.isExpressway && !hasFootAccess) return false;
+      if (node.isHighway && !hasFootAccess) return false;
+      if (hw.endsWith('_link') && (hw === 'primary_link' || node.isElevated) && !hasFootAccess) return false;
+      if (node.isElevated && (hw === 'primary' || hw === 'trunk') && !hasFootAccess) return false;
       if (node.tags && (node.tags.foot === 'no' || node.tags.pedestrian === 'no' || node.tags.access === 'no' || node.tags.access === 'private' || node.tags.motorroad === 'yes')) return false;
     } else if (mode === 'bike') {
+      const hasBikeAccess = Boolean(node.hasExplicitBike || node.isSlowOrFrontage);
       if (hw === 'motorway' || hw === 'motorway_link') return false;
-      if ((hw === 'trunk' || hw === 'trunk_link') && !node.hasExplicitBike) return false;
-      if (node.isExpressway && !node.hasExplicitBike) return false;
-      if (node.isHighway && !node.hasExplicitBike) return false;
-      if (hw.endsWith('_link') && (node.isElevated || node.isExpressway || node.isHighway) && !node.hasExplicitBike) return false;
-      if (node.isElevated && (hw === 'primary' || hw === 'trunk') && !node.hasExplicitBike) return false;
+      if ((hw === 'trunk' || hw === 'trunk_link') && !hasBikeAccess) return false;
+      if (node.isExpressway && !hasBikeAccess) return false;
+      if (node.isHighway && !hasBikeAccess) return false;
+      if (hw.endsWith('_link') && (node.isElevated || node.isExpressway || node.isHighway) && !hasBikeAccess) return false;
+      if (node.isElevated && (hw === 'primary' || hw === 'trunk') && !hasBikeAccess) return false;
       if (hw === 'steps' && !node.hasExplicitBike) return false;
       if (node.tags && (node.tags.bicycle === 'no' || node.tags.access === 'no' || node.tags.access === 'private' || node.tags.motorroad === 'yes')) return false;
     } else if (mode === 'motorcycle') {
       if (hw === 'motorway' || hw === 'motorway_link') return false;
-      if (node.isExpressway && node.tags?.motorcycle !== 'yes') return false;
+      if (node.isExpressway && !node.isSlowOrFrontage && node.tags?.motorcycle !== 'yes') return false;
       if (hw === 'footway' || hw === 'steps' || hw === 'pedestrian' || hw === 'cycleway' || hw === 'path' || hw === 'bridleway') return false;
       if (node.tags && (node.tags.motorcycle === 'no' || node.tags.motor_vehicle === 'no' || node.tags.access === 'no' || node.tags.access === 'private')) return false;
     } else if (mode === 'car' || mode === 'drive') {
@@ -581,14 +620,11 @@ export class RoadNetworkGraph {
         const my = nU.y + (nV.y - nU.y) * frac;
         const midId = `sub_${Math.abs(this._nextSyntheticId--)}`;
         const midNode = this.addNode(midId, mx, my);
-        midNode.highway = nU.highway || nV.highway;
-        midNode.hasExplicitFoot = Boolean(nU.hasExplicitFoot || nV.hasExplicitFoot);
-        midNode.hasExplicitBike = Boolean(nU.hasExplicitBike || nV.hasExplicitBike);
-        midNode.isExpressway = Boolean(nU.isExpressway || nV.isExpressway);
-        midNode.isHighway = Boolean(nU.isHighway || nV.isHighway);
-        midNode.isElevated = Boolean(nU.isElevated || nV.isElevated);
-        if (nU.allowedModes || nV.allowedModes) {
-          midNode.allowedModes = new Set([...(nU.allowedModes || []), ...(nV.allowedModes || [])]);
+        if (nU._hasWayAttrs || nU.highway || nU.allowedModes) {
+          RoadNetworkGraph._mergeNodeAttrs(midNode, nU);
+        }
+        if (nV._hasWayAttrs || nV.highway || nV.allowedModes) {
+          RoadNetworkGraph._mergeNodeAttrs(midNode, nV);
         }
         this.addEdge(prevId, midId, segLen);
         if (bidirectional) this.addEdge(midId, prevId, segLen);
@@ -1268,6 +1304,7 @@ export class RoadNetworkGraph {
           highway: hw,
           hasExplicitFoot: Boolean(hasExplicitFoot),
           hasExplicitBike: Boolean(hasExplicitBike),
+          isSlowOrFrontage: Boolean(isSlowOrFrontage),
           isExpressway: Boolean(isExpresswayMain || isExpresswayKeyword),
           isHighway: Boolean(isMotorway || isTrunk),
           isElevated: Boolean(isElevated),
@@ -1295,6 +1332,7 @@ export class RoadNetworkGraph {
           highway: hw,
           hasExplicitFoot: Boolean(hasExplicitFoot),
           hasExplicitBike: Boolean(hasExplicitBike),
+          isSlowOrFrontage: Boolean(isSlowOrFrontage),
           isExpressway: Boolean(isExpresswayMain || isExpresswayKeyword),
           isHighway: Boolean(isMotorway || isTrunk),
           isElevated: Boolean(isElevated),
@@ -1330,8 +1368,12 @@ export class RoadNetworkGraph {
     };
   }
 
-  static findCachedOsmGraph(bounds, mode) {
+  static findCachedOsmGraph(bounds, mode, anchorGeo = null) {
     const normMode = RoadNetworkGraph._normalizeTravelMode(mode);
+    const hasAnchor =
+      Array.isArray(anchorGeo) &&
+      Number.isFinite(anchorGeo[0]) &&
+      Number.isFinite(anchorGeo[1]);
     let bestKey = null;
     let bestEntry = null;
     for (const [key, entry] of _osmGraphCache) {
@@ -1342,6 +1384,10 @@ export class RoadNetworkGraph {
         entry.bounds.north >= bounds.north &&
         entry.bounds.east >= bounds.east
       ) {
+        if (hasAnchor && entry.graph?.kdtree) {
+          const hit = entry.graph.kdtree.query(entry.graph.geoToXy(anchorGeo[0], anchorGeo[1]));
+          if (!hit || hit.distance > 600) continue;
+        }
         if (!bestEntry || entry.area < bestEntry.area) {
           bestKey = key;
           bestEntry = entry;
@@ -1385,6 +1431,11 @@ export class RoadNetworkGraph {
    * densified planar graph. Gracefully falls back to synthetic urban network on offline/timeout.
    */
   static async fromOsm(centerLatLon, distM = 1800, mode = 'walk', options = {}) {
+    const externalSignal = options.signal;
+    if (externalSignal?.aborted) {
+      throw createAbortError();
+    }
+
     const normMode = RoadNetworkGraph._normalizeTravelMode(mode);
     const {
       south: sNum,
@@ -1410,7 +1461,7 @@ export class RoadNetworkGraph {
     }
 
     // Check in-memory spatial containment graph cache
-    const cached = RoadNetworkGraph.findCachedOsmGraph(reqBounds, normMode);
+    const cached = RoadNetworkGraph.findCachedOsmGraph(reqBounds, normMode, options.anchorGeo || centerLatLon);
     if (cached) {
       return cached;
     }
@@ -1446,19 +1497,16 @@ export class RoadNetworkGraph {
 
     let data = null;
     const timeoutMs = options.timeoutMs || 14000;
-    const externalSignal = options.signal;
+    const raceScope = createAbortScope(null, externalSignal);
 
     const fetchFromEndpoint = async (ep) => {
+      const postScope = createAbortScope(timeoutMs, raceScope.signal);
       try {
-        const timeoutSignal = AbortSignal.timeout(timeoutMs);
-        const combinedSignal = externalSignal
-          ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal)
-          : timeoutSignal;
         const res = await fetch(ep, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
           body: new URLSearchParams({ data: query }),
-          signal: combinedSignal,
+          signal: postScope.signal,
         });
         if (res.ok) {
           const parsed = await res.json();
@@ -1466,21 +1514,24 @@ export class RoadNetworkGraph {
             return parsed;
           }
         }
-      } catch (_postErr) {
-        if (externalSignal?.aborted) throw _postErr;
-        const timeoutSignal = AbortSignal.timeout(Math.min(10000, timeoutMs));
-        const combinedSignal = externalSignal
-          ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal)
-          : timeoutSignal;
-        const resGet = await fetch(`${ep}?data=${encodeURIComponent(query)}`, {
-          signal: combinedSignal,
-        });
-        if (resGet.ok) {
-          const parsed = await resGet.json();
-          if (parsed && Array.isArray(parsed.elements) && parsed.elements.length > 0) {
-            return parsed;
+      } catch (postErr) {
+        if (raceScope.signal.aborted) throw postErr;
+        const getScope = createAbortScope(Math.min(10000, timeoutMs), raceScope.signal);
+        try {
+          const resGet = await fetch(`${ep}?data=${encodeURIComponent(query)}`, {
+            signal: getScope.signal,
+          });
+          if (resGet.ok) {
+            const parsed = await resGet.json();
+            if (parsed && Array.isArray(parsed.elements) && parsed.elements.length > 0) {
+              return parsed;
+            }
           }
+        } finally {
+          getScope.cleanup();
         }
+      } finally {
+        postScope.cleanup();
       }
       throw new Error(`Overpass endpoint failed: ${ep}`);
     };
@@ -1489,6 +1540,13 @@ export class RoadNetworkGraph {
       data = await Promise.any(fastEndpoints.map((ep) => fetchFromEndpoint(ep)));
     } catch (_err) {
       data = null;
+    } finally {
+      raceScope.abort();
+      raceScope.cleanup();
+    }
+
+    if (externalSignal?.aborted) {
+      throw createAbortError();
     }
 
     if (data && Array.isArray(data.elements)) {

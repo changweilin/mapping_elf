@@ -15,17 +15,12 @@ const assetsDir = path.resolve('dist', 'assets');
 // lowered to the new measurement rather than left as headroom. Re-baseline
 // deliberately (measure, then set ≈5% above) when a feature legitimately grows
 // a chunk — never to silence an unexplained jump.
-// Measured 2026-10-31: index 740.1 kB, three 592.4 kB, terrainViewer 185.3 kB.
-// index moved 735.1 → 860.5 kB with the 3D diorama/chibi hiker redesign,
-// shape-route search upgrades and the bottom-left weather/catchment panels, then
-// 860.5 → 925.6 kB with the wider OSM object catalogue (17 point-landmark
-// classes, 4 linear structures) and the satellite+DEM surface synthesis, then
-// 925.6 → 740.1 kB once main.js stopped importing terrainViewer.js statically:
-// the module and the Three.js runtime behind it now load on demand (warmed at
-// idle), so neither is on the first-paint path.
+// Measured 2026-12-26: index 721.0 kB (after splitting shape-solver out of
+// first paint — gpsArtOptimizer + shapeSolverCore now load on demand behind
+// dynamic import, removing ~50 kB net from initial load), three 592.4 kB.
 const DEFAULT_MAX_KB = 500;
 const ALLOWANCES_KB = [
-  { pattern: /^index-/, maxKB: 775 },
+  { pattern: /^index-/, maxKB: 758 },
   { pattern: /^three-/, maxKB: 620 },
 ];
 
@@ -59,11 +54,23 @@ const expectedPatterns = [
   // main.js folds this chunk (and Three.js with it) back into index-*, which
   // blows the index budget above. Failing here says which change caused it.
   /^terrainViewer-/,
+  // Guards the Web Worker and on-demand shape-solver splits so heavy graph /
+  // layered-solver code stays off the first-paint path.
+  /^shapeSolver\.worker-/,
+  /^gpsArtOptimizer-/,
+  /^shapeSolverCore-/,
 ];
 
 for (const pattern of expectedPatterns) {
   if (!names.some((name) => pattern.test(name))) {
     throw new Error(`Missing expected chunk matching ${pattern}: ${names.join(', ')}`);
+  }
+}
+
+const indexHtml = fs.readFileSync(path.resolve('dist', 'index.html'), 'utf8');
+for (const forbidden of ['gpsArtOptimizer-', 'shapeSolverCore-', 'shapeSolver.worker-']) {
+  if (indexHtml.includes(forbidden)) {
+    throw new Error(`First-paint dist/index.html must not preload ${forbidden}`);
   }
 }
 

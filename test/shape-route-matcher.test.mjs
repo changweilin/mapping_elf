@@ -5,7 +5,8 @@ import {
   KDTree2D,
   isExcessiveLegDetour,
 } from '../src/modules/gpsArtOptimizer.js';
-import { findOptimalViewportAnchor } from '../src/modules/shapeRoutePlanner.js';
+import { findOptimalViewportAnchor } from '../src/modules/shapeViewportSearch.js';
+import { MELMAP_STATE_KEYS } from '../src/modules/stateKeys.js';
 
 console.log('Testing gpsArtOptimizer.js and shapeRoutePlanner.js...');
 
@@ -548,6 +549,242 @@ console.log('Testing gpsArtOptimizer.js and shapeRoutePlanner.js...');
     RoadNetworkGraph.findCachedOsmGraph(lruEntries[8].bounds, 'foot'),
     null,
     'clearOsmGraphCache must reset cached entries'
+  );
+}
+
+// 12. P0: densifyEdges merges endpoint attributes non-destructively (order-independent)
+{
+  for (const reverseOrder of [false, true]) {
+    const g = new RoadNetworkGraph([25.034, 121.564]);
+    const a = g.addNode('a', 0, 0);
+    const b = g.addNode('b', 100, 0);
+    const m1 = g.addNode('m1', 0, 200);
+    const m2 = g.addNode('m2', 100, 200);
+
+    const trunkAttrs = {
+      highway: 'trunk',
+      isHighway: true,
+      isElevated: true,
+      hasExplicitFoot: false,
+      isExpressway: true,
+    };
+    const resAttrs = {
+      highway: 'residential',
+      isHighway: false,
+      isElevated: false,
+      hasExplicitFoot: false,
+      isExpressway: false,
+    };
+    const mwAttrs = {
+      highway: 'motorway',
+      isHighway: true,
+      isElevated: true,
+      isExpressway: true,
+    };
+
+    if (!reverseOrder) {
+      RoadNetworkGraph._mergeNodeAttrs(a, trunkAttrs);
+      RoadNetworkGraph._mergeNodeAttrs(b, resAttrs);
+    } else {
+      RoadNetworkGraph._mergeNodeAttrs(a, resAttrs);
+      RoadNetworkGraph._mergeNodeAttrs(b, trunkAttrs);
+    }
+    g.addEdge('a', 'b', 100);
+    g.addEdge('b', 'a', 100);
+
+    RoadNetworkGraph._mergeNodeAttrs(m1, mwAttrs);
+    RoadNetworkGraph._mergeNodeAttrs(m2, mwAttrs);
+    g.addEdge('m1', 'm2', 100);
+    g.addEdge('m2', 'm1', 100);
+
+    g.densifyEdges(25);
+
+    const subNodes = [...g.nodes.values()].filter((n) => String(n.id).startsWith('sub_'));
+    const surfaceSubs = subNodes.filter((n) => Math.abs(n.y) < 1);
+    const motorwaySubs = subNodes.filter((n) => Math.abs(n.y - 200) < 1);
+    assert.ok(surfaceSubs.length >= 2, 'Surface edge should be densified');
+    assert.ok(motorwaySubs.length >= 2, 'Motorway edge should be densified');
+
+    for (const mid of surfaceSubs) {
+      assert.equal(
+        g.isNodeAllowedForTravelMode(mid, 'foot'),
+        true,
+        `Surface sub-node must stay foot-allowed (reverseOrder=${reverseOrder})`
+      );
+    }
+    for (const mid of motorwaySubs) {
+      assert.equal(
+        g.isNodeAllowedForTravelMode(mid, 'foot'),
+        false,
+        `Motorway sub-node must stay rejected for foot (reverseOrder=${reverseOrder})`
+      );
+    }
+  }
+}
+
+// 13. P0: Slow lanes / frontage roads remain allowed without explicit sidewalk tags
+{
+  const data = {
+    elements: [
+      {
+        type: 'way',
+        id: 5001,
+        tags: { highway: 'trunk', name: '台1線慢車道' },
+        nodes: [10, 11],
+        geometry: [
+          { lat: 25.034, lon: 121.564 },
+          { lat: 25.034, lon: 121.565 },
+        ],
+      },
+      {
+        type: 'way',
+        id: 5002,
+        tags: { highway: 'trunk', name: '台1線高架主線' },
+        nodes: [20, 21],
+        geometry: [
+          { lat: 25.036, lon: 121.564 },
+          { lat: 25.036, lon: 121.565 },
+        ],
+      },
+    ],
+  };
+
+  for (const mode of ['foot', 'bike']) {
+    const g = new RoadNetworkGraph([25.034, 121.564]);
+    RoadNetworkGraph.populateFromOverpassData(g, data, mode);
+    const slowNode = g.nodes.get(10);
+    assert.ok(slowNode, `Slow lane node must be imported for ${mode}`);
+    assert.equal(slowNode.isSlowOrFrontage, true, `Slow lane node must flag isSlowOrFrontage for ${mode}`);
+    assert.equal(
+      g.isNodeAllowedForTravelMode(slowNode, mode),
+      true,
+      `Slow lane without sidewalk/foot tags must remain allowed for ${mode}`
+    );
+    assert.equal(
+      g.nodes.has(20),
+      false,
+      `Elevated trunk mainline without slow-lane/sidewalk tags must be excluded for ${mode}`
+    );
+  }
+}
+
+// 14. P0: findOptimalViewportAnchor Pass 2 writes back improved angle/score to rankedCandidates
+{
+  const center = [25.034, 121.564];
+  const g = new RoadNetworkGraph(center);
+  // Narrow north-south corridor (wide in Y, narrow in X) so a tall rectangle
+  // fits cleanly at 90 deg while 0 deg (wide in X) falls outside the road network.
+  const spacing = 50;
+  const cols = 6;   // x: -150..+150 (300m wide)
+  const rows = 26;  // y: -650..+650 (1300m tall)
+  const idOf = (i, j) => i * (rows + 1) + j + 1;
+  for (let i = 0; i <= cols; i++) {
+    for (let j = 0; j <= rows; j++) {
+      g.addNode(idOf(i, j), (i - cols / 2) * spacing, (j - rows / 2) * spacing);
+    }
+  }
+  for (let i = 0; i <= cols; i++) {
+    for (let j = 0; j <= rows; j++) {
+      if (i < cols) {
+        g.addEdge(idOf(i, j), idOf(i + 1, j), spacing);
+        g.addEdge(idOf(i + 1, j), idOf(i, j), spacing);
+      }
+      if (j < rows) {
+        g.addEdge(idOf(i, j), idOf(i, j + 1), spacing);
+        g.addEdge(idOf(i, j + 1), idOf(i, j), spacing);
+      }
+    }
+  }
+  g.buildIndex({ pruneComponents: false, densify: false });
+
+  // Horizontal rectangle stroke: wide in X, short in Y. Rotating by ±90 aligns it N-S.
+  const wideRect = [
+    [0, 0], [200, 0], [200, 40], [0, 40],
+  ];
+  const optRes = findOptimalViewportAnchor({
+    viewportBounds: {
+      south: center[0] - 0.005,
+      west: center[1] - 0.002,
+      north: center[0] + 0.005,
+      east: center[1] + 0.002,
+    },
+    viewportCenter: center,
+    strokePts: wideRect,
+    targetM: 1800,
+    graph: g,
+    optimizer: new GPSArtOptimizer(g),
+    options: { angleTolDeg: 90, travelMode: 'foot', autoExpand: false },
+  });
+
+  assert.ok(optRes.rankedCandidates.length > 0, 'rankedCandidates must be non-empty');
+  assert.notEqual(optRes.angleDeg, 0, 'Anisotropic corridor should favor a rotated angle in Pass 2');
+  assert.equal(
+    optRes.rankedCandidates[0].angleDeg,
+    optRes.angleDeg,
+    'rankedCandidates[0].angleDeg must stay synced with Pass 2 best angleDeg'
+  );
+  assert.equal(
+    optRes.rankedCandidates[0].score,
+    optRes.score,
+    'rankedCandidates[0].score must stay synced with Pass 2 best score'
+  );
+  assert.deepEqual(
+    optRes.rankedCandidates[0].cand,
+    optRes.anchor,
+    'rankedCandidates[0].cand must match returned anchor'
+  );
+}
+
+// 15. P0: Cross-barrier cache guard and AbortError propagation in fromOsm
+{
+  RoadNetworkGraph.clearOsmGraphCache();
+  const northCenter = [25.05, 121.564];
+  const northGraph = new RoadNetworkGraph(northCenter);
+  northGraph.addNode('n1', 0, 0);
+  northGraph.addNode('n2', 50, 0);
+  northGraph.addNode('n3', 50, 50);
+  northGraph.addNode('n4', 0, 50);
+  northGraph.addEdge('n1', 'n2', 50);
+  northGraph.addEdge('n2', 'n3', 50);
+  northGraph.addEdge('n3', 'n4', 50);
+  northGraph.addEdge('n4', 'n1', 50);
+  northGraph.buildIndex({ pruneComponents: false, densify: false });
+
+  const largeBounds = { south: 25.00, west: 121.52, north: 25.08, east: 121.62 };
+  const southInnerBounds = { south: 25.01, west: 121.55, north: 25.02, east: 121.57 };
+  const northInnerBounds = { south: 25.045, west: 121.555, north: 25.055, east: 121.575 };
+  RoadNetworkGraph._putCachedOsmGraph(largeBounds, 'foot', northGraph);
+
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(southInnerBounds, 'foot', [25.015, 121.564]),
+    null,
+    'Cache lookup far from any graph node (>600m) must miss to avoid cross-barrier reuse'
+  );
+  assert.equal(
+    RoadNetworkGraph.findCachedOsmGraph(northInnerBounds, 'foot', [25.0505, 121.564]),
+    northGraph,
+    'Cache lookup near actual graph nodes (<=600m) must still hit'
+  );
+  RoadNetworkGraph.clearOsmGraphCache();
+
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    RoadNetworkGraph.fromOsm([25.034, 121.564], 1800, 'walk', { signal: ac.signal }),
+    (err) => err?.name === 'AbortError',
+    'fromOsm must reject with AbortError instead of returning a fallback graph when aborted'
+  );
+}
+
+// 16. P0: stateKeys.js registers shape travel mode and direction keys
+{
+  assert.ok(
+    MELMAP_STATE_KEYS.includes('mappingElf_shapeRouteMode'),
+    'MELMAP_STATE_KEYS must include mappingElf_shapeRouteMode'
+  );
+  assert.ok(
+    MELMAP_STATE_KEYS.includes('mappingElf_shapeRouteDirection'),
+    'MELMAP_STATE_KEYS must include mappingElf_shapeRouteDirection'
   );
 }
 

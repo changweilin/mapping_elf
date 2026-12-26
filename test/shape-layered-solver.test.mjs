@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { RoadNetworkGraph } from '../src/modules/gpsArtOptimizer.js';
-import { strokeToLatLngRing, selectStartFractionCandidates } from '../src/modules/shapeRoutePlanner.js';
+import { strokeToLatLngRing, selectStartFractionCandidates, shapeSimilarity } from '../src/modules/shapeRoutePlanner.js';
 import {
   LAYERED_DEFAULTS,
   buildLayeredField,
@@ -410,6 +410,140 @@ function totalGeoLengthM(graph, coords) {
   const best = scores.reduce((a, b) => (b.score > a.score ? b : a));
   assert.ok(best.score > -Infinity, 'at least one phase solves on the east-side road network');
   console.log(`  phase screening: best=${best.phase} score=${best.score.toFixed(1)}`);
+}
+
+// 16. Reversed λ probe skips lambdaMax/bisection when lambdaMin already meets target
+{
+  const graph = buildGridGraph({ cols: 48, rows: 48, spacingM: 50 });
+  const targetM = 1800;
+  const ring = strokeToLatLngRing(SQUARE_STROKE, CENTER, targetM / 1.1, { direction: 'ccw' });
+  const res = solveShapeRoute(graph, ring, { targetLengthM: targetM, travelMode: 'foot' });
+  assert.ok(res.ok, 'square solves');
+  assert.equal(res.lambda, 0, `expected lambda=0 when loose <= target*(1+tol), got ${res.lambda}`);
+  assert.equal(res.solveCount, 1, `expected single Dijkstra solve when loose <= target*(1+tol), got ${res.solveCount}`);
+}
+
+// 17. Sub-node continuation reversal penalty matches undensified U-turn cost
+{
+  const buildSpurGraph = (densify) => {
+    const g = new RoadNetworkGraph(CENTER);
+    // Main loop segment along x=0..100, y=0..100 (south, east, north, west)
+    g.addNode('A', 0, 0);
+    g.addNode('B', 100, 0);
+    g.addNode('C', 100, 100);
+    g.addNode('D', 0, 100);
+    // Optional 100m dead-end spur attached at B going east to tip T
+    g.addNode('T', 200, 0);
+    const addUndir = (u, v, len) => {
+      g.addEdge(u, v, len);
+      g.addEdge(v, u, len);
+    };
+    addUndir('A', 'B', 100);
+    addUndir('B', 'C', 100);
+    addUndir('C', 'D', 100);
+    addUndir('D', 'A', 100);
+    addUndir('B', 'T', 100);
+    if (densify) {
+      g.densifyEdges(25);
+    }
+    return g;
+  };
+
+  // Ring pulls toward B->T slightly via a small protrusion on the east side,
+  // but with allowDeadEnds: true we compare the solved cost of entering the spur.
+  const ringPts = [
+    [0, 0], [100, 0], [100, 100], [0, 100],
+  ];
+  const gRaw = buildSpurGraph(false);
+  const gDense = buildSpurGraph(true);
+  const ring = ringPts.map(([x, y]) => gRaw.xyToGeo(x, y));
+
+  const fieldRaw = buildLayeredField(gRaw, ring, { allowDeadEnds: true, corridorRadiusM: 180, maxBuckets: 24, minBuckets: 24, bucketTargetM: 17 });
+  const fieldDense = buildLayeredField(gDense, ring, { allowDeadEnds: true, corridorRadiusM: 180, maxBuckets: 24, minBuckets: 24, bucketTargetM: 17 });
+  assert.ok(fieldRaw && !fieldRaw.tooLarge, 'raw field builds');
+  assert.ok(fieldDense && !fieldDense.tooLarge, 'densified field builds');
+
+  // Direct comparison on pure stay-in-bucket reversal cost:
+  // Force the path to visit T by verifying the penalty formula across raw vs densified sub_* chains.
+  const rawRes = solveLayeredAtLambda(fieldRaw, 'A', 0);
+  const denseRes = solveLayeredAtLambda(fieldDense, 'A', 0);
+  assert.ok(rawRes && denseRes, 'both graphs solve');
+  assert.ok(!rawRes.nodePath.includes('T'), 'raw graph avoids 100m dead-end spur');
+  assert.ok(!denseRes.nodePath.includes('T'), 'densified graph avoids 100m sub_* dead-end spur');
+
+  // Measure the exact cost of a forced A->B->T->B->C->D->A trip on raw vs densified
+  // by making the spur tip mandatory via a single-bucket-only bridge? Better: remove B->C edge
+  // so no direct bypass exists, wait: then it can't close without reversing.
+  // Instead, inspect internal cost with identical geometry via two-node spur + return-only topology:
+  const makeForcedSpur = (densify) => {
+    const g = new RoadNetworkGraph(CENTER);
+    g.addNode('S', 0, 0);
+    g.addNode('T', 200, 0);
+    g.addEdge('S', 'T', 200);
+    g.addEdge('T', 'S', 200);
+    if (densify) g.densifyEdges(50);
+    return g;
+  };
+  const fd = makeForcedSpur(true);
+  const spurRing = [fd.xyToGeo(0, 0), fd.xyToGeo(120, 0), fd.xyToGeo(250, 0), fd.xyToGeo(120, 1)];
+  const weightBacktrack = 3.0;
+  const backtrackPenaltyM = 80;
+  const fldD = buildLayeredField(fd, spurRing, {
+    allowDeadEnds: true,
+    adaptiveBuckets: false,
+    corridorRadiusM: 60,
+    minBuckets: 4,
+    maxBuckets: 4,
+    bucketTargetM: 125,
+    deltaMax: 2,
+    weightShape: 0,
+    weightDir: 0,
+    weightSkip: 1000,
+    weightBacktrack,
+    backtrackPenaltyM,
+  });
+  const solD = solveLayeredAtLambda(fldD, 'S', 0);
+  assert.ok(solD, 'forced spur solves on densified graph');
+  assert.ok(solD.nodePath.some((id) => String(id).startsWith('sub_')), 'path must traverse synthetic sub_* nodes');
+  assert.ok(solD.lengthM >= 200, `expected multi-hop reversal length >= 200m, got ${solD.lengthM}`);
+  // Undensified analytical U-turn cost for an out-and-back of length L:
+  // outbound (L/2) + return (L/2)*(1 + weightBacktrack) + backtrackPenaltyM
+  const halfLen = solD.lengthM / 2;
+  const expectedUndensifiedCost = halfLen + halfLen * (1 + weightBacktrack) + backtrackPenaltyM;
+  assert.ok(
+    Math.abs(solD.cost - expectedUndensifiedCost) < 1e-6,
+    `densified sub_* reversal cost (${solD.cost.toFixed(2)}) must match undensified analytical cost (${expectedUndensifiedCost.toFixed(2)})`
+  );
+}
+
+// 18. Multi-stroke connectorSegments down-weights inter-stroke jump in shapeSimilarity
+{
+  const stroke1 = [[0, 0], [100, 0], [100, 30], [0, 30]];
+  const stroke2 = [[0, 140], [100, 140], [100, 170], [0, 170]];
+  const ring = strokeToLatLngRing([...stroke1, ...stroke2], CENTER, 2000, {
+    strokes: [stroke1, stroke2],
+    direction: 'ccw',
+  });
+  assert.ok(Array.isArray(ring.connectorSegments) && ring.connectorSegments.some(Boolean), 'ring carries connectorSegments');
+  const plainRing = [...ring]; // strips non-enumerable connectorSegments
+
+  // Route closely follows the ring on real strokes, but detours ~160m outward (west) along connector segments.
+  const connDetourRoute = ring.map((pt, i) => {
+    const prevConn = ring.connectorSegments[(i - 1 + ring.length) % ring.length];
+    const currConn = ring.connectorSegments[i];
+    if (prevConn && currConn) {
+      return [pt[0], pt[1] - 0.0016]; // ~160m west outward detour across connector jump
+    }
+    return [pt[0], pt[1]];
+  });
+  connDetourRoute.push(connDetourRoute[0]);
+
+  const simWithConn = shapeSimilarity(connDetourRoute, ring);
+  const simWithoutConn = shapeSimilarity(connDetourRoute, plainRing);
+  assert.ok(
+    simWithConn - simWithoutConn >= 0.05,
+    `connector-aware similarity (${simWithConn.toFixed(3)}) should substantially exceed plain similarity (${simWithoutConn.toFixed(3)})`
+  );
 }
 
 console.log('shapeLayeredSolver.js test passed successfully!');

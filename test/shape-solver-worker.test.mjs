@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createShapeSolverClient } from '../src/modules/shapeSolverClient.js';
+import { routeOverlapRatio } from '../src/modules/shapeGeometry.js';
 
 console.log('Testing shapeSolverClient & shapeSolverCore...');
 
@@ -69,21 +70,64 @@ const SQUARE_STROKE = (() => {
     );
   }
 
-  const vpRes = await client.call('findViewportAnchor', {
+  const carGraphRes = await client.call('loadGraph', {
     graphId: loadRes.graphId,
-    viewportBounds: {
-      south: CENTER[0] - 0.01,
-      west: CENTER[1] - 0.01,
-      north: CENTER[0] + 0.01,
-      east: CENTER[1] + 0.01,
-    },
-    viewportCenter: CENTER,
-    strokePts: SQUARE_STROKE,
-    targetM: 3000,
-    options: { travelMode: 'foot', direction: 'any' },
+    centerLatLon: CENTER,
+    distM: 1800,
+    mode: 'car',
+    useFallbackGraph: true,
   });
+  assert.equal(carGraphRes.fromCache, false, 'loadGraph with mismatched travel mode must not reuse cached graph');
+  assert.equal(carGraphRes.travelMode, 'car', 'loadGraph returns graph matching requested travel mode');
+
+  const vpProgress = [];
+  const vpRes = await client.call(
+    'findViewportAnchor',
+    {
+      graphId: loadRes.graphId,
+      viewportBounds: {
+        south: CENTER[0] - 0.01,
+        west: CENTER[1] - 0.01,
+        north: CENTER[0] + 0.01,
+        east: CENTER[1] + 0.01,
+      },
+      viewportCenter: CENTER,
+      strokePts: SQUARE_STROKE,
+      targetM: 3000,
+      options: { travelMode: 'foot', direction: 'any' },
+    },
+    { onProgress: (info) => vpProgress.push(info) }
+  );
   assert.ok(Array.isArray(vpRes.anchor) && vpRes.anchor.length === 2, 'findViewportAnchor returns anchor');
   assert.ok(Array.isArray(vpRes.rankedCandidates), 'findViewportAnchor returns rankedCandidates');
+  assert.ok(
+    vpProgress.some((info) => info?.stage === 'findViewportAnchor'),
+    'findViewportAnchor emits findViewportAnchor progress events'
+  );
+
+  const vpAbort = new AbortController();
+  vpAbort.abort();
+  await assert.rejects(
+    client.call(
+      'findViewportAnchor',
+      {
+        graphId: loadRes.graphId,
+        viewportBounds: {
+          south: CENTER[0] - 0.01,
+          west: CENTER[1] - 0.01,
+          north: CENTER[0] + 0.01,
+          east: CENTER[1] + 0.01,
+        },
+        viewportCenter: CENTER,
+        strokePts: SQUARE_STROKE,
+        targetM: 3000,
+        options: { travelMode: 'foot', direction: 'any' },
+      },
+      { signal: vpAbort.signal }
+    ),
+    (err) => err?.name === 'AbortError',
+    'aborted findViewportAnchor rejects with AbortError'
+  );
 
   const solveProgress = [];
   const solveRes = await client.call(
@@ -113,11 +157,32 @@ const SQUARE_STROKE = (() => {
   );
   const lenErr = Math.abs(solveRes.solution.actualLengthM - 3000) / 3000;
   assert.ok(lenErr <= 0.12, `expected length error <= 12%, got ${(lenErr * 100).toFixed(2)}%`);
+
+  const refinedRes = await client.call('solveLayered', {
+    graphId: loadRes.graphId,
+    strokePts: SQUARE_STROKE,
+    anchor: CENTER,
+    targetM: 3000,
+    rotationDeg: screenRes.scoredAngles[0].angleDeg,
+    startFraction: screenRes.scoredAngles[0].startFraction,
+    travelMode: 'foot',
+    direction: 'any',
+    bucketTargetM: 52,
+    startNodeCandidates: 8,
+  });
+  assert.equal(refinedRes.ok, true, `refined solveLayered succeeds (got reason=${refinedRes.reason})`);
+  assert.ok(
+    refinedRes.solution.bucketCount >= solveRes.solution.bucketCount,
+    `expected refined bucketCount (${refinedRes.solution.bucketCount}) >= default (${solveRes.solution.bucketCount})`
+  );
+
   console.log('PASS: in-process fallback pipeline', {
     nodeCount: loadRes.nodeCount,
     scoredCount: screenRes.scoredAngles.length,
     similarityPct: solveRes.solution.similarityPct,
     actualLengthM: Math.round(solveRes.solution.actualLengthM),
+    defaultBuckets: solveRes.solution.bucketCount,
+    refinedBuckets: refinedRes.solution.bucketCount,
   });
 }
 
@@ -179,6 +244,68 @@ const SQUARE_STROKE = (() => {
   client.terminate();
   assert.equal(created[1].terminated, true, 'client.terminate terminates active worker');
   console.log('PASS: workerFactory abort & respawn lifecycle');
+}
+
+// 3. onmessageerror terminates worker, rejects pending call, and next call respawns
+{
+  const created = [];
+  const mockWorkerFactory = () => {
+    const worker = {
+      id: created.length + 1,
+      terminated: false,
+      onmessage: null,
+      onerror: null,
+      onmessageerror: null,
+      postMessage(msg) {
+        if (msg.action === 'bad-clone') {
+          queueMicrotask(() => {
+            if (!this.terminated) this.onmessageerror?.({});
+          });
+          return;
+        }
+        queueMicrotask(() => {
+          if (this.terminated) return;
+          this.onmessage?.({ data: { id: msg.id, type: 'result', payload: { workerId: this.id } } });
+        });
+      },
+      terminate() {
+        this.terminated = true;
+      },
+    };
+    created.push(worker);
+    return worker;
+  };
+
+  const client = createShapeSolverClient({ workerFactory: mockWorkerFactory });
+  await assert.rejects(
+    client.call('bad-clone', {}),
+    /message error/i,
+    'onmessageerror rejects pending promise'
+  );
+  assert.equal(created[0].terminated, true, 'onmessageerror terminates faulty worker');
+
+  const recovered = await client.call('ok', {});
+  assert.equal(created.length, 2, 'next call after onmessageerror respawns worker');
+  assert.equal(recovered.workerId, 2, 'recovered call runs on fresh worker');
+  client.terminate();
+  console.log('PASS: workerFactory onmessageerror recovery');
+}
+
+// 4. routeOverlapRatio boundary checks
+{
+  assert.equal(routeOverlapRatio([]), 0, 'empty route has 0 overlap');
+  assert.equal(routeOverlapRatio([[25.0, 121.5]]), 0, 'single-point route has 0 overlap');
+  assert.equal(
+    routeOverlapRatio([[25.0, 121.5], [25.001, 121.5], [25.001, 121.501]]),
+    0,
+    'simple path has 0 overlap'
+  );
+  assert.equal(
+    routeOverlapRatio([[25.0, 121.5], [25.001, 121.5], [25.0, 121.5]]),
+    0.5,
+    'out-and-back route has 0.5 overlap'
+  );
+  console.log('PASS: routeOverlapRatio boundary checks');
 }
 
 console.log('All shape-solver-worker tests passed!');
