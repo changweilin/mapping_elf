@@ -118,9 +118,11 @@ test('route and pace computation caches hit until their version inputs change', 
   const consoleErrors = await openCacheVersionApp(page);
 
   await addWaypointsAtFractions(page, [
-    [0.40, 0.50],
-    [0.58, 0.50],
+    [0.47, 0.50],
+    [0.50, 0.50],
   ]);
+  await expect(page.locator('#weather-table-container')).toContainText('21°C');
+  await expect.poll(async () => page.evaluate(() => !window.__mappingElfTestHooks?.isRouteWeatherBusy?.())).toBe(true);
 
   await clearHookEvents(page);
   await page.locator('#weather-table-container .wt-ctrl-collapse').first().evaluate((button) => button.click());
