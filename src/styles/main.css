@@ -1157,64 +1157,6 @@ body.weather-card-busy .weather-edit-control:disabled {
   box-shadow: 0 2px 8px rgba(110, 231, 183, 0.3);
 }
 
-/* 2D / 3D view switcher — the segmented pill inside the 3D viewer (the 2D map
-   enters 3D from the 環狀功能選單 instead, so it needs no pill of its own). The
-   viewer overlay is unfiltered, so `fixed` here means viewport coordinates. */
-.view-mode-toggle {
-  position: fixed;
-  top: calc(var(--toolbar-height) + 10px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 940;
-  display: flex;
-  gap: 2px;
-  background: var(--bg-glass);
-  backdrop-filter: blur(16px) saturate(1.4);
-  -webkit-backdrop-filter: blur(16px) saturate(1.4);
-  border-radius: 999px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-md);
-  transition: opacity 0.2s ease, visibility 0.2s ease;
-}
-
-.view-mode-btn {
-  min-width: 54px;
-  padding: 7px 16px;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--text-secondary);
-  background: transparent;
-  border: none;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  font-family: inherit;
-}
-
-.view-mode-btn:hover:not(:disabled):not(.active) {
-  color: var(--text-primary);
-  background: var(--bg-overlay);
-}
-
-.view-mode-btn.active {
-  color: var(--accent-on-primary);
-  background: var(--accent-gradient);
-  box-shadow: 0 2px 8px rgba(110, 231, 183, 0.3);
-  cursor: default;
-}
-
-.view-mode-btn:disabled:not(.active) {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.tv-view-mode-toggle {
-  margin: 0;
-  background: rgba(20, 24, 32, 0.72);
-}
-
 /* Tool Buttons */
 .tool-btn {
   display: flex;
@@ -5977,17 +5919,6 @@ body.route-weather-progress-busy .notifications {
     max-width: 72px;
   }
 
-  .view-mode-toggle {
-    top: calc(var(--toolbar-height) + env(safe-area-inset-top, 0px) + 8px);
-    padding: 3px;
-  }
-
-  .view-mode-btn {
-    min-width: 44px;
-    padding: 6px 12px;
-    font-size: 12px;
-  }
-
   .tool-btn {
     width: 40px;
     height: 40px;
@@ -6381,10 +6312,6 @@ body.route-weather-progress-busy .notifications {
 
   .app-busy-overlay .loading-content p {
     font-size: 10px;
-  }
-
-  body.route-weather-progress-busy .view-mode-toggle {
-    top: calc(var(--toolbar-height) + env(safe-area-inset-top, 0px) + 54px);
   }
 
   body.route-weather-progress-busy #map .leaflet-top {
@@ -9924,6 +9851,38 @@ html.light-theme .panel-bottom-logo {
   gap: 10px;
   min-width: 0;
 }
+.terrain-viewer-toolbar .tv-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.terrain-viewer-toolbar .tv-back-btn:hover {
+  background: rgba(0, 255, 127, 0.12);
+  border-color: var(--accent-primary, #00ff7f);
+  color: var(--text-primary);
+}
+.terrain-viewer-toolbar .tv-back-btn:active {
+  transform: scale(0.97);
+}
+html.light-theme .terrain-viewer-toolbar .tv-back-btn {
+  background: rgba(15, 23, 42, 0.05);
+}
+html.light-theme .terrain-viewer-toolbar .tv-back-btn:hover {
+  background: rgba(16, 185, 129, 0.12);
+}
 /* Brand block matches the homepage toolbar (owl logo + gradient wordmark). */
 .terrain-viewer-toolbar .tv-title .app-logo { gap: 8px; }
 .terrain-viewer-toolbar .tv-title-sub {
@@ -9938,6 +9897,7 @@ html.light-theme .panel-bottom-logo {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 .terrain-viewer-toolbar .tv-language-switcher {
   height: 32px;
@@ -10449,10 +10409,7 @@ html.light-theme .panel-bottom-logo {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  /* Above the floating 2D/3D pill (z:940). The pill is position:fixed at
-     toolbar+10px — i.e. exactly the band this dropdown opens into — and it is a
-     sibling inside .terrain-viewer-toolbar's stacking context, so at z:40 it
-     punched through the menu and swallowed taps on the STL / 3MF rows. */
+  /* Keep above canvas-wrap overlays (and within the toolbar stacking context). */
   z-index: 950;
   display: flex;
   flex-direction: column;
@@ -10496,15 +10453,15 @@ html.light-theme .tv-live-hud {
 
 @media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
   .tv-info-panel {
-    top: 52px;
+    top: 8px;
     left: 8px;
     width: 180px;
   }
   .tv-layer-controls {
-    top: 52px;
+    top: 8px;
     right: 8px;
     gap: 4px;
-    max-height: calc(100% - 64px);
+    max-height: calc(100% - 16px);
     overflow-y: auto;
     scrollbar-width: none;
   }
@@ -10513,10 +10470,11 @@ html.light-theme .tv-live-hud {
   }
   .tv-layer-btn span { display: none; }
   .tv-layer-btn { padding: 6px; }
-  /* Keep the brand compact and drop the subtitle so the action cluster fits. */
+  /* Hide brand wordmark and subtitle on phones so the back button and actions fit. */
   .terrain-viewer-toolbar { padding: 0 10px; }
+  .terrain-viewer-toolbar .tv-title .app-logo { display: none; }
   .terrain-viewer-toolbar .tv-title-sub { display: none; }
-  .terrain-viewer-toolbar .tv-view-mode-toggle { margin: 0; }
+  .terrain-viewer-toolbar .tv-back-btn { padding: 0 9px 0 7px; font-size: 12px; gap: 4px; }
   .terrain-viewer-toolbar .tv-redraw-btn span { display: none; }
   .terrain-viewer-toolbar .tv-redraw-btn { padding: 0 9px; }
   .terrain-viewer-toolbar .tv-toolbar-actions { gap: 6px; }
@@ -10714,8 +10672,7 @@ html.light-theme .tv-loading-overlay.tv-loading-bg .tv-loading-card { background
 .terrain-viewer-overlay.tv-busy .tv-layer-controls,
 .terrain-viewer-overlay.tv-busy .tv-info-panel,
 .terrain-viewer-overlay.tv-busy .tv-live-hud,
-.terrain-viewer-overlay.tv-busy .tv-redraw-btn,
-.terrain-viewer-overlay.tv-busy .tv-view-mode-toggle {
+.terrain-viewer-overlay.tv-busy .tv-redraw-btn {
   pointer-events: none;
   opacity: 0.45;
   filter: grayscale(0.3);

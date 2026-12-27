@@ -157,6 +157,7 @@ test.describe('環狀功能選單 (Radial Features Menu)', () => {
 
     // 舊的浮動 2D/3D 膠囊已移除
     await expect(page.locator('#view-mode-toggle')).toHaveCount(0);
+    await expect(page.locator('.view-mode-toggle')).toHaveCount(0);
 
     // 功能鍵圖示的圓點數跟環狀選單的項目數一致
     await expect(page.locator('#btn-features-menu svg circle[r="1.9"]')).toHaveCount(6);

@@ -7,6 +7,8 @@
  * tangent-space normal generation directly.
  */
 
+import { SAT_TYPE_LIST, SAT_DOMAINS, satTypeToSubBiome } from './terrainSatelliteClassifier.js';
+
 const EARTH_RADIUS_M = 6371000;
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -432,6 +434,7 @@ export function sculptTerrainReliefData({
   cliffMask = null,
   flowAccum = null,
   satImageData = null,
+  satRecognition = null,
   isHole = (v) => v == null || !Number.isFinite(v),
 }) {
   if (!baseField || !outField) return { minV: baseMinV, maxV: baseMaxV };
@@ -453,7 +456,11 @@ export function sculptTerrainReliefData({
       }
       const u = j / (N - 1);
       const edgeFade = Math.min(1, Math.min(i, j, N - 1 - i, N - 1 - j) / 4);
-      const flat = flatMask ? clamp(flatMask[i][j] || 0, 0, 1) : 0;
+      const cellIdx = i * N + j;
+      const satRecType = satRecognition ? SAT_TYPE_LIST[satRecognition.typeId[cellIdx]] : null;
+      const satRecDomain = satRecognition ? satRecognition.domain[cellIdx] : SAT_DOMAINS.UNKNOWN;
+      let flat = flatMask ? clamp(flatMask[i][j] || 0, 0, 1) : 0;
+      if (satRecDomain === SAT_DOMAINS.MANMADE) flat = Math.max(flat, 0.85);
       const nonFlat = 1 - flat * 0.85;
 
       // Lake/reservoir basin leveling so calm water bodies don't tilt on DEM facets.
@@ -493,13 +500,16 @@ export function sculptTerrainReliefData({
       // 4) Altitude-zoned forest canopy crown undulation (suppressed on flatMask/water).
       const sb = subBiomeField ? subBiomeField[i][j] : null;
       const satExg = satImageData ? sampleSatExgFast(satImageData, u, v) : null;
-      let isForest = sb === 'forest' || sb === 'riparian';
+      let isForest = sb === 'forest' || sb === 'riparian'
+        || satRecType === 'broadleaf_forest' || satRecType === 'conifer_forest';
       if (!isForest && sb == null && satExg != null && satExg > 0.18 && h0 < 3250) isForest = true;
       if (isForest && wp < 0.55 && flat < 0.35 && !(waterBasinElev && Number.isFinite(waterBasinElev[i][j]))) {
         const altScale = h0 > 2800 ? 0.55 : (h0 > 2000 ? 0.82 : 1.0);
         const crownWave = Math.sin(valueNoise2D(u * 48, v * 48) * Math.PI);
         dh += (crownWave - 0.35) * canopyAmp * altScale * nonFlat;
-      } else if (sb === 'urban' || sb === 'farm' || sb === 'orchard') {
+      } else if (satRecType === 'bedrock_cliff' || satRecType === 'scree_talus') {
+        dh += (ridged + 0.15) * (ridgeAmp * 0.35) * nonFlat;
+      } else if (sb === 'urban' || sb === 'farm' || sb === 'orchard' || satRecDomain === SAT_DOMAINS.MANMADE) {
         dh *= 0.28;
       }
 
@@ -544,6 +554,7 @@ export function synthesizeSurfaceBuffers({
   cliffMask = null,
   satImageData = null,
   satStats = null,
+  satRecognition = null,
   satMode = false,
   colorForFn,
   isHole = (v) => v == null || !Number.isFinite(v),
@@ -583,6 +594,7 @@ export function synthesizeSurfaceBuffers({
   const gridSlope = new Float32Array(totalG);
   const gridShade = new Float32Array(totalG);
   const gridElev = new Float32Array(totalG);
+  const gridOrient = new Float32Array(totalG);
 
   const satW = satImageData ? satImageData.width : 0;
   const satH = satImageData ? satImageData.height : 0;
@@ -609,10 +621,22 @@ export function synthesizeSurfaceBuffers({
       const fa = flowAccum ? flowAccum[i][j] : 0;
       const tw = twi ? twi[i][j] : 0;
       const tl = talus ? talus[i][j] : 0;
-      const fl = flatMask ? flatMask[i][j] : 0;
+      let fl = flatMask ? flatMask[i][j] : 0;
       const cf = cliffMask ? cliffMask[i][j] : 0;
-      const sb = sub ? sub[i][j] : null;
-      const fm = fam ? fam[i][j] : null;
+      const osmSb = sub ? sub[i][j] : null;
+      const osmFm = fam ? fam[i][j] : null;
+      const satRecType = satRecognition ? SAT_TYPE_LIST[satRecognition.typeId[k]] : null;
+      const satRecDomain = satRecognition ? satRecognition.domain[k] : SAT_DOMAINS.UNKNOWN;
+      const satRecConf = satRecognition ? satRecognition.conf[k] : 0;
+      const satRecSub = satRecType ? satTypeToSubBiome(satRecType) : null;
+      if (satRecognition) gridOrient[k] = satRecognition.orient[k] || 0;
+      if (satRecDomain === SAT_DOMAINS.MANMADE && satRecConf > 0.5) fl = Math.max(fl, 0.72);
+      const sb = osmSb != null ? osmSb : (satRecConf > 0.45 && satRecSub !== 'water' ? satRecSub : null);
+      const fm = osmFm != null ? osmFm : (
+        satRecDomain === SAT_DOMAINS.MANMADE ? 'urban'
+          : (satRecDomain === SAT_DOMAINS.GEOLOGY ? 'soil'
+            : (satRecDomain === SAT_DOMAINS.VEGETATION ? 'green' : null))
+      );
 
       let satExg = null;
       let satCls = null;
@@ -630,13 +654,13 @@ export function synthesizeSurfaceBuffers({
         sub: sb, curvature: c, aspect: a, ao, waterProx: wp, satVeg: satExg, twi: tw, flowAccum: fa, talus: tl,
       });
       rawR[k] = cr; rawG[k] = cg; rawB[k] = cb;
-      rawHasOsm[k] = sb != null ? 1 : 0;
+      rawHasOsm[k] = osmSb != null ? 1 : 0;
 
       rawFarm[k] = sb === 'farm' ? 1 : 0;
-      rawOrchard[k] = sb === 'orchard' ? 1 : 0;
-      rawSand[k] = sb === 'sand' ? 1 : 0;
-      rawWetland[k] = sb === 'wetland' ? 1 : 0;
-      rawUrban[k] = (sb === 'urban' || fm === 'urban') ? 1 : 0;
+      rawOrchard[k] = (sb === 'orchard' || satRecType === 'cultivated_rows') ? 1 : 0;
+      rawSand[k] = (sb === 'sand' || satRecType === 'alluvial_gravel') ? 1 : 0;
+      rawWetland[k] = (sb === 'wetland' || satRecType === 'riparian_wetland') ? 1 : 0;
+      rawUrban[k] = (sb === 'urban' || fm === 'urban' || satRecDomain === SAT_DOMAINS.MANMADE) ? 1 : 0;
 
       let snowW = sb === 'snow' ? 1 : 0;
       if (elev > 3750) snowW = Math.max(snowW, clamp((elev - 3750) / 260, 0, 1));
@@ -664,6 +688,8 @@ export function synthesizeSurfaceBuffers({
       if (satCls && satCls.conf > 0.45 && satCls.exg < -0.05 && s > 0.25 && rawUrban[k] < 0.4) {
         rw = Math.max(rw, clamp((-satCls.exg) * 1.3, 0, 0.86));
       }
+      if (satRecType === 'bedrock_cliff') rw = Math.max(rw, 0.94);
+      else if (satRecType === 'scree_talus') rw = Math.max(rw, 0.82);
       if (snowW > 0.2) rw *= Math.max(0, 1 - snowW);
       if (rawFarm[k] > 0 || rawOrchard[k] > 0 || rawUrban[k] > 0.5) rw *= 0.18;
       rawRock[k] = rw;
@@ -800,6 +826,7 @@ export function synthesizeSurfaceBuffers({
       const slope = bilerp(gridSlope, gi, gj);
       const shade = bilerp(gridShade, gi, gj);
       const elev = bilerp(gridElev, gi, gj);
+      const rowOrient = satRecognition ? bilerp(gridOrient, gi, gj) : 0;
 
       const nonFlat = 1 - flat * 0.85;
       const strataWave = Math.sin((elev * 0.16) + nCrown2 * 4.4) * 0.5 + 0.5;
@@ -844,10 +871,14 @@ export function synthesizeSurfaceBuffers({
         }
       }
 
-      // Contour-following curved tea/orchard planting rows.
+      // Contour-following curved tea/orchard planting rows (rotated to satellite orientation when available).
       if (orchard > 0.05) {
-        const contourRows = Math.sin(elev * 0.42 + nPatch * 3.8 + (u * 0.4 + v * 0.4) * 190) * 0.5 + 0.5;
-        const bead = Math.sin((u * 290 - v * 290) + nCrown2 * 3.0) * 0.5 + 0.5;
+        const ru = u * Math.cos(rowOrient) + v * Math.sin(rowOrient);
+        const rv = -u * Math.sin(rowOrient) + v * Math.cos(rowOrient);
+        const contourRows = satRecognition
+          ? Math.sin(ru * 260 + nPatch * 2.2) * 0.5 + 0.5
+          : Math.sin(elev * 0.42 + nPatch * 3.8 + (u * 0.4 + v * 0.4) * 190) * 0.5 + 0.5;
+        const bead = Math.sin(rv * 290 + nCrown2 * 3.0) * 0.5 + 0.5;
         const hedge = contourRows * 0.68 + bead * 0.32;
         const d = (hedge - 0.42) * 0.24 * orchard;
         r += d * 0.68; g += d; b += d * 0.48;
@@ -985,7 +1016,7 @@ export function synthesizeSurfaceBuffers({
       albedoData[pIdx + 3] = 255;
 
       // Physically calibrated roughness per landform family.
-      let rough = 0.88 + canopy * 0.08 - rock * 0.10 - sand * 0.08 - urban * 0.14 - flat * 0.12 - snow * 0.32 - wetShore * 0.50;
+      let rough = 0.88 + canopy * 0.08 - rock * 0.10 - sand * 0.08 - urban * 0.20 - flat * 0.12 - snow * 0.32 - wetShore * 0.50;
       if (water >= 0.86) rough = 0.18;
       rough = clamp(rough, 0.16, 0.98);
       const rByte = Math.round(rough * 255);

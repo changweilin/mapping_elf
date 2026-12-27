@@ -17,7 +17,7 @@ Operational runbooks and product verification procedures. Mapping Elf is a PWA w
 - Verify the XML is well-formed, user strings are escaped, and interval points carry `<type>mel:interval</type>` (importer relies on it to skip them).
 
 ### 4. Writing 3D / route e2e steps
-- **There is no viewer close button.** `#tv-close-btn` does not exist anywhere in the app; leaving the 3D viewer goes through the unified 2D/3D pill — `#tv-view-2d` is wired straight to `closeTerrainViewer()` (which also clears the resume-restore marker).
+- **Leaving the 3D viewer uses `#tv-back-btn` (plus `Escape` / native back).** The old 2D/3D pill and `#tv-close-btn` are gone; `#tv-back-btn` is wired straight to `closeTerrainViewer()`, and `Escape` / Android back call `closeTerrainTopLayerOrExit()` (which dismisses open 3D popovers first, then closes the viewer and clears the resume-restore marker).
 - **`await expect('#tv-loading').toBeHidden()` is not a build gate on its own** — it is already hidden before a build starts, so it passes instantly against a build that never began (INC-310). Assert `#terrain-viewer` is not `hidden` first, then the loading gate, then the canvas.
 - **Map clicks are swallowed while the route/weather cycle runs**, and every added waypoint starts its own cycle. Wait for `#route-weather-busy-overlay` to be hidden *before* each click, not just after the last one.
 - **Playback advances by real elapsed time** (`dt` capped at 0.1 s/frame), so a slow runner walks the route slower in wall-clock terms. Select 4x via `#tp-speed-toggle` → `.tp-speed-opt[data-speed="4"]` instead of widening the timeout; `_animate()` snaps the playhead back onto any stop a frame steps over, so a stop can never be skipped.

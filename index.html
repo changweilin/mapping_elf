@@ -1934,15 +1934,17 @@
   <div id="terrain-viewer" class="terrain-viewer-overlay hidden">
     <div class="terrain-viewer-toolbar">
       <div class="tv-title">
+        <button type="button" class="tv-back-btn" id="tv-back-btn" title="返回 2D 地圖" aria-label="返回 2D 地圖">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M19 12H5M12 19l-7-7 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>返回</span>
+        </button>
         <div class="app-logo">
           <img src="./simple_owl_cursor.svg" alt="" width="26" height="26" class="app-logo-icon owl-logo-simple" />
           <span class="app-title">Mapping Elf</span>
         </div>
         <span class="tv-title-sub">3D 地形導航</span>
-        <div class="view-mode-toggle tv-view-mode-toggle" role="group" aria-label="2D / 3D 檢視切換">
-          <button type="button" class="view-mode-btn" id="tv-view-2d" title="返回 2D 地圖" aria-pressed="false">2D</button>
-          <button type="button" class="view-mode-btn active" id="tv-view-3d" title="3D 地形導航" aria-pressed="true">3D</button>
-        </div>
       </div>
       <div class="tv-toolbar-actions">
         <label class="language-switcher tv-language-switcher" title="語言">
@@ -2033,9 +2035,9 @@
           <svg viewBox="0 0 24 24" width="14" height="14"><path d="M7 16a4 4 0 010-8 5 5 0 019.6 1.5A3.5 3.5 0 0117 16H7z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
           <span id="tv-weather-label">天氣</span>
         </button>
-        <button class="tv-layer-btn active" id="tv-toggle-effects" title="地標裝飾（峰頂／樹木／高塔／觀景點／紀念碑模型）">
+        <button class="tv-layer-btn active" id="tv-toggle-effects" title="程序化地景（依衛星圖辨識生成植被／地質／人造物 3D 效果）">
           <svg viewBox="0 0 24 24" width="14" height="14"><path d="M12 3v4M9 7h6l-1.2 12h-3.6L9 7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 21h8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>地標</span>
+          <span>地景</span>
         </button>
         <button class="tv-layer-btn active" id="tv-toggle-features" title="地圖圖資（道路／河流／水體／綠地／荒地／建築）">
           <svg viewBox="0 0 24 24" width="14" height="14"><path d="M3 7l6-2 6 2 6-2v12l-6 2-6-2-6 2V7z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 5v12M15 7v12" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>

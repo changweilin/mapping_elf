@@ -4,13 +4,11 @@
  * Provides:
  *   • CLASH_PALETTE — vibrant, warm-lit royal diorama color palette
  *   • mergeStylizedParts — pure Three.js geometry merger with baked vertical AO
- *   • Sculpted single-draw-call InstancedMesh geometries (trees, bushes, boulders,
- *     cars, boats, solar panels, reeds, tombstones)
+ *   • Sculpted single-draw-call InstancedMesh geometries (trees, bushes, scrub,
+ *     outcrops, boulders, cobbles, solar panels, reeds, buildings, greenhouses)
  *   • createClashStyleKit — hand-painted stylized PBR CanvasTextures & shared
  *     materials (stone ashlar, timber planks, scalloped shingles, stucco, foliage,
  *     caustic water, royal gold/iron, facades, soft radial contact shadow)
- *   • polishClashLandmark — anti-float foundation skirt, contact shadow disc,
- *     and shading harmonizer applied to placed point landmarks
  */
 import * as THREE from 'three';
 
@@ -205,32 +203,55 @@ export function createStylizedBoulderClusterGeo(ms = 1) {
   ]);
 }
 
-export function createStylizedCarGeo(ms = 1) {
+export function createProceduralScrubClusterGeo(ms = 1) {
   return mergeStylizedParts([
-    // Chunky toy-style lower body (inherits instanceColor tint).
-    { geo: new THREE.BoxGeometry(1.9 * ms, 0.78 * ms, 3.2 * ms), pos: [0, 0.02 * ms, 0], color: 0xffffff, aoBottom: 0.74, aoTop: 1.08 },
-    // Rounded-feeling upper cabin.
-    { geo: new THREE.BoxGeometry(1.56 * ms, 0.62 * ms, 1.72 * ms), pos: [0, 0.68 * ms, -0.15 * ms], color: 0xe8f4ff, aoBottom: 0.85, aoTop: 1.12 },
-    // Bright roof cap.
-    { geo: new THREE.BoxGeometry(1.42 * ms, 0.16 * ms, 1.56 * ms), pos: [0, 1.02 * ms, -0.15 * ms], color: 0xffffff, aoBottom: 0.95, aoTop: 1.14 },
-    // Four chunky dark wheels protruding slightly from corners.
-    { geo: new THREE.CylinderGeometry(0.36 * ms, 0.36 * ms, 0.26 * ms, 8), pos: [-0.92 * ms, -0.32 * ms, 0.95 * ms], rot: [0, 0, Math.PI / 2], color: 0x262d36, aoBottom: 0.7, aoTop: 0.9 },
-    { geo: new THREE.CylinderGeometry(0.36 * ms, 0.36 * ms, 0.26 * ms, 8), pos: [0.92 * ms, -0.32 * ms, 0.95 * ms], rot: [0, 0, Math.PI / 2], color: 0x262d36, aoBottom: 0.7, aoTop: 0.9 },
-    { geo: new THREE.CylinderGeometry(0.36 * ms, 0.36 * ms, 0.26 * ms, 8), pos: [-0.92 * ms, -0.32 * ms, -0.95 * ms], rot: [0, 0, Math.PI / 2], color: 0x262d36, aoBottom: 0.7, aoTop: 0.9 },
-    { geo: new THREE.CylinderGeometry(0.36 * ms, 0.36 * ms, 0.26 * ms, 8), pos: [0.92 * ms, -0.32 * ms, -0.95 * ms], rot: [0, 0, Math.PI / 2], color: 0x262d36, aoBottom: 0.7, aoTop: 0.9 },
+    { geo: new THREE.IcosahedronGeometry(1.05 * ms, 1), pos: [0, 0.22 * ms, 0], scale: [1.25, 0.62, 1.18], color: 0xffffff, aoBottom: 0.58, aoTop: 1.12 },
+    { geo: new THREE.IcosahedronGeometry(0.76 * ms, 1), pos: [-0.78 * ms, 0.08 * ms, 0.42 * ms], scale: [1.1, 0.66, 1.0], color: 0xe8f3d8, aoBottom: 0.56, aoTop: 1.08 },
+    { geo: new THREE.IcosahedronGeometry(0.72 * ms, 1), pos: [0.74 * ms, 0.1 * ms, -0.34 * ms], scale: [1.05, 0.64, 1.05], color: 0xf4fae6, aoBottom: 0.56, aoTop: 1.1 },
+    { geo: new THREE.ConeGeometry(0.45 * ms, 1.15 * ms, 6), pos: [0.18 * ms, 0.46 * ms, 0.22 * ms], rot: [0.18, 0.6, -0.15], color: 0xd9ecd0, aoBottom: 0.68, aoTop: 1.14 },
   ]);
 }
 
-export function createStylizedBoatGeo(ms = 1) {
+export function createProceduralRockOutcropGeo(ms = 1) {
   return mergeStylizedParts([
-    // Flared wooden/white hull.
-    { geo: new THREE.CylinderGeometry(0.85 * ms, 0.55 * ms, 0.65 * ms, 6), pos: [0, -0.25 * ms, 0], scale: [0.85, 1.0, 2.05], color: 0xc27a40, aoBottom: 0.65, aoTop: 1.05 },
-    // Mast.
-    { geo: new THREE.CylinderGeometry(0.08 * ms, 0.1 * ms, 3.0 * ms, 6), pos: [0, 1.25 * ms, -0.1 * ms], color: 0x6b4222, aoBottom: 0.78, aoTop: 1.05 },
-    // Crisp billowing triangular sail.
-    { geo: new THREE.ConeGeometry(1.05 * ms, 2.55 * ms, 3), pos: [0, 1.48 * ms, 0.38 * ms], rot: [0.16, 0, 0], scale: [0.35, 1.0, 1.05], color: 0xfffaf0, aoBottom: 0.88, aoTop: 1.12 },
-    // Tiny royal pennant at mast top.
-    { geo: new THREE.ConeGeometry(0.24 * ms, 0.75 * ms, 4), pos: [0.32 * ms, 2.68 * ms, -0.1 * ms], rot: [0, 0, -Math.PI / 2], color: 0xd9383a, aoBottom: 0.9, aoTop: 1.15 },
+    // Embedded base skirt seats deep into steep cliffs so nothing floats.
+    { geo: new THREE.CylinderGeometry(1.45 * ms, 1.95 * ms, 1.4 * ms, 6), pos: [0, -0.55 * ms, 0], color: 0xd4cfc6, aoBottom: 0.5, aoTop: 0.88 },
+    { geo: new THREE.DodecahedronGeometry(1.42 * ms, 0), pos: [0, 0.55 * ms, 0], scale: [1.15, 1.18, 0.92], rot: [0.22, 0.4, -0.18], color: 0xffffff, aoBottom: 0.62, aoTop: 1.16 },
+    { geo: new THREE.DodecahedronGeometry(0.95 * ms, 0), pos: [-0.95 * ms, 0.25 * ms, 0.35 * ms], scale: [0.98, 1.05, 0.86], rot: [-0.2, 1.1, 0.25], color: 0xe6e0d6, aoBottom: 0.58, aoTop: 1.08 },
+    { geo: new THREE.DodecahedronGeometry(0.84 * ms, 0), pos: [0.92 * ms, 0.1 * ms, -0.32 * ms], scale: [1.08, 0.85, 0.92], rot: [0.15, 2.0, -0.22], color: 0xdcd6cc, aoBottom: 0.56, aoTop: 1.06 },
+  ]);
+}
+
+export function createProceduralRiverCobbleGeo(ms = 1) {
+  return mergeStylizedParts([
+    { geo: new THREE.DodecahedronGeometry(0.92 * ms, 1), pos: [0, 0.08 * ms, 0], scale: [1.28, 0.46, 0.96], rot: [0.08, 0.3, 0.04], color: 0xffffff, aoBottom: 0.64, aoTop: 1.12 },
+    { geo: new THREE.DodecahedronGeometry(0.62 * ms, 1), pos: [0.85 * ms, 0.02 * ms, 0.38 * ms], scale: [1.18, 0.42, 0.92], rot: [-0.06, 1.4, 0.05], color: 0xece8e1, aoBottom: 0.62, aoTop: 1.08 },
+    { geo: new THREE.DodecahedronGeometry(0.54 * ms, 1), pos: [-0.74 * ms, 0.0 * ms, -0.28 * ms], scale: [1.15, 0.4, 1.05], rot: [0.05, 2.1, -0.06], color: 0xe2ddd5, aoBottom: 0.6, aoTop: 1.06 },
+  ]);
+}
+
+export function createProceduralBuildingBodyGeo() {
+  return mergeStylizedParts([
+    // Stone plinth extending below y=0 so sloped clusters never float.
+    { geo: new THREE.BoxGeometry(1.04, 0.55, 1.04), pos: [0, -0.175, 0], color: 0x8f887d, aoBottom: 0.58, aoTop: 0.9 },
+    // Main wall body from y=0.1 up to y=1.0.
+    { geo: new THREE.BoxGeometry(1.0, 0.9, 1.0), pos: [0, 0.55, 0], color: 0xf4ecdd, aoBottom: 0.78, aoTop: 1.1 },
+  ]);
+}
+
+export function createProceduralBuildingRoofGeo() {
+  // Unit-normalized pitched hipped roof cap (y: 0..0.42) sitting at y=1.0 on body.
+  return mergeStylizedParts([
+    { geo: new THREE.ConeGeometry(0.79, 0.42, 4), pos: [0, 0.21, 0], rot: [0, Math.PI / 4, 0], scale: [1.0, 1.0, 1.0], color: 0xffffff, aoBottom: 0.78, aoTop: 1.16 },
+  ]);
+}
+
+export function createProceduralGreenhouseGeo() {
+  return mergeStylizedParts([
+    // Embedded base skirt.
+    { geo: new THREE.BoxGeometry(1.02, 0.52, 1.02), pos: [0, -0.16, 0], color: 0x8a929a, aoBottom: 0.58, aoTop: 0.9 },
+    // Arched polytunnel shell oriented along X.
+    { geo: new THREE.CylinderGeometry(0.5, 0.5, 1.0, 10, 1, false, 0, Math.PI), pos: [0, 0.08, 0], rot: [0, 0, Math.PI / 2], color: 0xe6f6fa, aoBottom: 0.84, aoTop: 1.14 },
   ]);
 }
 
@@ -249,14 +270,6 @@ export function createStylizedReedClusterGeo(ms = 1) {
     { geo: new THREE.CylinderGeometry(0.06 * ms, 0.11 * ms, 1.65 * ms, 5), pos: [0.22 * ms, -0.08 * ms, -0.14 * ms], rot: [0.16, -0.4, -0.22], color: 0xf4fae6, aoBottom: 0.58, aoTop: 1.1 },
     // Warm brown cattail head.
     { geo: new THREE.CylinderGeometry(0.11 * ms, 0.11 * ms, 0.42 * ms, 6), pos: [-0.08 * ms, 0.76 * ms, -0.06 * ms], color: 0x7c4a28, aoBottom: 0.78, aoTop: 1.05 },
-  ]);
-}
-
-export function createStylizedTombstoneGeo(ms = 1) {
-  return mergeStylizedParts([
-    { geo: new THREE.BoxGeometry(0.76 * ms, 0.26 * ms, 0.46 * ms), pos: [0, -0.58 * ms, 0], color: 0xbcb6ac, aoBottom: 0.62, aoTop: 0.96 },
-    { geo: new THREE.BoxGeometry(0.56 * ms, 1.02 * ms, 0.26 * ms), pos: [0, 0.05 * ms, 0], color: 0xded9d0, aoBottom: 0.78, aoTop: 1.08 },
-    { geo: new THREE.CylinderGeometry(0.28 * ms, 0.28 * ms, 0.26 * ms, 8), pos: [0, 0.56 * ms, 0], rot: [Math.PI / 2, 0, 0], color: 0xe6e1d8, aoBottom: 0.92, aoTop: 1.14 },
   ]);
 }
 
@@ -669,73 +682,4 @@ export function createClashStyleKit() {
       for (const t of Object.values(facades)) t.dispose?.();
     },
   };
-}
-
-const NATURAL_CLASSES = new Set(['tree', 'sacred_tree', 'rock', 'cave', 'cairn', 'peak', 'saddle', 'tomb']);
-const FLUSH_WATER_CLASSES = new Set(['ford', 'waterfall', 'spring', 'heliport', 'parking', 'playground']);
-
-/**
- * Ground and harmonize a placed point landmark with Clash Royale miniature
- * diorama polish:
- *   1) Anti-float tapered foundation skirt plunging below y=0 into steep slopes
- *   2) Non-pickable soft radial contact shadow disc hugging the base
- *   3) Soften harsh flatShading on organic/spherical parts while keeping rocks crisp
- */
-export function polishClashLandmark(group, cls, ms = 1, styleKit = null) {
-  if (!group || !styleKit) return group;
-
-  // Harmonize shading on child meshes.
-  group.traverse((child) => {
-    if (!child.isMesh) return;
-    child.castShadow = true;
-    child.receiveShadow = true;
-    const gType = child.geometry?.type || '';
-    if (child.material && !child.material.userData?.sharedStyle) {
-      if (gType === 'SphereGeometry' || gType === 'IcosahedronGeometry' || gType === 'TorusGeometry') {
-        if (child.material.flatShading) {
-          child.material.flatShading = false;
-          child.material.needsUpdate = true;
-        }
-      }
-    }
-  });
-
-  if (FLUSH_WATER_CLASSES.has(cls)) return group;
-
-  const box = new THREE.Box3().setFromObject(group);
-  if (box.isEmpty()) return group;
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-
-  const rx = Math.max(1.2 * ms, Math.min(7.5 * ms, size.x * 0.56));
-  const rz = Math.max(1.2 * ms, Math.min(7.5 * ms, size.z * 0.56));
-  const rBase = Math.max(rx, rz);
-
-  // Tapered octagonal diorama skirt plunging down below local y=0 so nothing floats on slopes.
-  const skirtH = 2.0 * ms;
-  const skirtMat = NATURAL_CLASSES.has(cls) ? styleKit.mats.plinthEarth : styleKit.mats.plinthStone;
-  const skirtGeo = new THREE.CylinderGeometry(rBase * 0.94, rBase * 1.12, skirtH, 8);
-  const skirt = new THREE.Mesh(skirtGeo, skirtMat);
-  skirt.position.set(center.x, 0.2 * ms - skirtH * 0.5, center.z);
-  skirt.scale.set(rx / rBase, 1, rz / rBase);
-  skirt.receiveShadow = true;
-  skirt.castShadow = false;
-  skirt.userData.dioramaSkirt = true;
-  group.add(skirt);
-
-  // Soft radial contact shadow disc (non-pickable).
-  if (styleKit.contactShadowMat) {
-    const shGeo = new THREE.PlaneGeometry(rx * 2.55, rz * 2.55);
-    const sh = new THREE.Mesh(shGeo, styleKit.contactShadowMat);
-    sh.rotation.x = -Math.PI / 2;
-    sh.position.set(center.x, 0.16 * ms, center.z);
-    sh.renderOrder = 2;
-    sh.raycast = () => {};
-    sh.userData.contactShadow = true;
-    group.add(sh);
-  }
-
-  return group;
 }

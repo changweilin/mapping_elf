@@ -2,6 +2,50 @@ import { expect, test } from '@playwright/test';
 import { openTool } from './helpers/openTool.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
+
+function pngCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const t = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crc]);
+}
+
+function makeSyntheticSatellitePng(size = 16) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const raw = Buffer.alloc(size * (1 + size * 4));
+  for (let y = 0; y < size; y++) {
+    const rowOff = y * (1 + size * 4);
+    raw[rowOff] = 0; // filter: None
+    for (let x = 0; x < size; x++) {
+      let r = 36, g = 86, b = 36;
+      if (x >= size * 0.4 && x < size * 0.6 && y >= size * 0.4 && y < size * 0.6) {
+        r = 188; g = 92; b = 64; // terracotta roof patch
+      } else if (x >= size * 0.72) {
+        r = 142; g = 138; b = 130; // exposed rock grey
+      }
+      const p = rowOff + 1 + x * 4;
+      raw[p] = r; raw[p + 1] = g; raw[p + 2] = b; raw[p + 3] = 255;
+    }
+  }
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -255,11 +299,11 @@ test('3D terrain: toolbar toggles (contour, weather, landmarks, catchment) and p
   await mockFeatures(page, {
     elements: [
       { type: 'node', id: 1, lat: 24.2133, lon: 121.3472, tags: { natural: 'peak', name: 'Test Peak', ele: '2600' } },
-      { type: 'node', id: 2, lat: 24.2140, lon: 121.3480, tags: { tourism: 'alpine_hut', name: 'Test Hut' } },
-      { type: 'node', id: 3, lat: 24.2125, lon: 121.3465, tags: { waterway: 'waterfall', name: 'Test Falls' } },
-      { type: 'node', id: 4, lat: 24.2145, lon: 121.3490, tags: { power: 'generator', 'generator:source': 'wind' } },
-      { type: 'node', id: 5, lat: 24.2118, lon: 121.3460, tags: { amenity: 'place_of_worship', religion: 'taoist', name: '山神廟' } },
-      { type: 'node', id: 10, lat: 24.2130, lon: 121.3470 },
+      { type: 'way', id: 2, tags: { natural: 'wood' }, geometry: [
+        { lat: 24.210, lon: 121.344 }, { lat: 24.216, lon: 121.344 },
+        { lat: 24.216, lon: 121.350 }, { lat: 24.210, lon: 121.350 },
+        { lat: 24.210, lon: 121.344 },
+      ] },
     ],
   });
   await openWithRoute(page, { weather: true });
@@ -398,9 +442,8 @@ test('3D terrain: the route caches its elevation grid + 圖資 so reopening skip
   const firstRunElevation = elevation.count;
   const firstRunFeatures = features.count;
 
-  // Leaving the viewer goes through the unified 2D/3D pill (there is no separate
-  // close button); #tv-view-2d is wired straight to closeTerrainViewer().
-  await page.locator('#tv-view-2d').click();
+  // Leaving the viewer uses the toolbar back button (the old 2D/3D pill was removed).
+  await page.locator('#tv-back-btn').click();
   await expect(page.locator('#terrain-viewer')).toHaveClass(/hidden/);
   // saveTerrainFeaturesEntry's Cache-API write is fire-and-forget (not awaited
   // by the caller) — give it a beat to flush before reopening.
@@ -490,8 +533,8 @@ test('3D terrain: reopens itself after a page reload (browser/app resume restore
   await expect(page.locator('#tv-loading')).toBeHidden({ timeout: 20_000 });
   await expect(page.locator('#terrain-canvas-wrap canvas')).toHaveCount(1);
 
-  // Leaving via the 2D pill clears the restore marker so a later reload stays home.
-  await page.locator('#tv-view-2d').click();
+  // Leaving via the back button clears the restore marker so a later reload stays home.
+  await page.locator('#tv-back-btn').click();
   await expect(page.locator('#terrain-viewer')).toHaveClass(/hidden/);
   // Leaving the viewer restores the planning route, so its weather/tile requests
   // are still in flight here; waiting for the full `load` event would wait them
@@ -549,13 +592,7 @@ test('3D terrain: abort button cancels computation and closes the viewer', async
   await expect(page.locator('#terrain-viewer')).toHaveClass(/hidden/, { timeout: 20_000 });
 });
 
-// Every point-landmark class, linear structure and cultivated land cover added to
-// the 圖資 layer has its own procedural model builder, and _buildMapFeatures is
-// wrapped in a try/catch that only console.warns — so a broken builder would
-// silently drop the WHOLE feature layer rather than fail a test. This feeds one
-// element per newly supported OSM category through the real build and asserts the
-// layer survived it.
-test('3D terrain: the extended OSM object set (services, structures, cultivated cover) builds without dropping the layer', async ({ page }) => {
+test('3D terrain: irrelevant OSM micro-POIs do not spawn models, while satellite imagery generates procedural scenery', async ({ page }) => {
   const errors = [];
   const warnings = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -564,101 +601,35 @@ test('3D terrain: the extended OSM object set (services, structures, cultivated 
   });
   await mockElevation(page, { delayMs: 10 });
 
-  // The route bbox is lat [24.170, 24.231] / lng [121.308, 121.376], so everything
-  // below sits well inside it. Point landmarks are spread on a grid coarser than
-  // the ~22 m placement de-duplication cell so none of them is skipped.
-  const anchorLat = 24.2100;
-  const anchorLon = 121.3440;
-  const pointTags = [
-    { man_made: 'survey_point', name: '三角點' },
-    { ford: 'yes' },
-    { barrier: 'gate' },
-    { amenity: 'toilets' },
-    { shop: 'convenience' },
-    { tourism: 'guest_house' },
-    { amenity: 'clinic' },
-    { amenity: 'school' },
-    { amenity: 'fuel' },
-    { power: 'generator', 'generator:source': 'solar' },
-    { man_made: 'adit' },
-    { man_made: 'monitoring_station' },
-    { building: 'greenhouse' },
-    { man_made: 'flagpole' },
-    { historic: 'statue' },
-    { leisure: 'playground' },
-    { highway: 'bus_stop' },
-    { man_made: 'stupa', name: '寶塔' },
-    { man_made: 'paifang', name: '牌樓' },
-    { amenity: 'fountain' },
-    { man_made: 'cairn' },
-    { emergency: 'phone' },
-    { amenity: 'fire_station' },
-    { amenity: 'police' },
-    { amenity: 'post_office' },
-    { amenity: 'ferry_terminal' },
-    { amenity: 'bicycle_rental' },
-    { man_made: 'observatory' },
-    { power: 'substation' },
-    { man_made: 'watermill' },
-    { leisure: 'bird_hide' },
-    { tourism: 'museum' },
-    { highway: 'traffic_signals' },
-    { railway: 'level_crossing' },
-    { man_made: 'crane' },
-    { historic: 'tomb' },
-    { amenity: 'recycling' },
+  const microPoiElements = [
+    { type: 'node', id: 9001, lat: 24.2100, lon: 121.3440, tags: { highway: 'traffic_signals' } },
+    { type: 'node', id: 9002, lat: 24.2108, lon: 121.3448, tags: { amenity: 'toilets' } },
+    { type: 'node', id: 9003, lat: 24.2116, lon: 121.3456, tags: { amenity: 'recycling' } },
+    { type: 'node', id: 9004, lat: 24.2124, lon: 121.3464, tags: { man_made: 'crane' } },
+    { type: 'node', id: 9005, lat: 24.2132, lon: 121.3472, tags: { natural: 'peak' } }, // unnamed peak
+    { type: 'way', id: 9100, tags: { barrier: 'fence' }, geometry: [{ lat: 24.2060, lon: 121.3400 }, { lat: 24.2080, lon: 121.3420 }] },
   ];
-  const elements = pointTags.map((tags, i) => ({
-    type: 'node',
-    id: 9000 + i,
-    lat: anchorLat + (i % 6) * 0.0008,
-    lon: anchorLon + Math.floor(i / 6) * 0.0008,
-    tags,
-  }));
+  await mockFeatures(page, { delayMs: 10, elements: microPoiElements });
 
-  const polyline = (lat, lon) => Array.from({ length: 6 }, (_, k) => ({
-    lat: lat + k * 0.0004,
-    lon: lon + k * 0.00016,
-  }));
-  const ring = (lat, lon, d = 0.0012) => [
-    { lat, lon }, { lat: lat + d, lon }, { lat: lat + d, lon: lon + d },
-    { lat, lon: lon + d }, { lat, lon },
-  ];
-  elements.push(
-    { type: 'way', id: 9100, tags: { barrier: 'fence' }, geometry: polyline(24.2060, 121.3400) },
-    { type: 'way', id: 9101, tags: { barrier: 'hedge' }, geometry: polyline(24.2064, 121.3406) },
-    { type: 'way', id: 9102, tags: { natural: 'tree_row' }, geometry: polyline(24.2068, 121.3412) },
-    { type: 'way', id: 9103, tags: { man_made: 'pipeline' }, geometry: polyline(24.2072, 121.3418) },
-    { type: 'way', id: 9104, tags: { highway: 'steps' }, geometry: polyline(24.2076, 121.3424) },
-    { type: 'way', id: 9105, tags: { highway: 'footway', surface: 'wood' }, geometry: polyline(24.2080, 121.3430) },
-    { type: 'way', id: 9106, tags: { waterway: 'rapids' }, geometry: polyline(24.2084, 121.3436) },
-    { type: 'way', id: 9107, tags: { natural: 'earth_bank' }, geometry: polyline(24.2088, 121.3442) },
-    { type: 'way', id: 9108, tags: { power: 'line' }, geometry: polyline(24.2055, 121.3390) },
-    { type: 'way', id: 9110, tags: { natural: 'glacier', name: '冰河' }, geometry: ring(24.2020, 121.3400) },
-    { type: 'way', id: 9111, tags: { landuse: 'orchard', name: '果園' }, geometry: ring(24.2024, 121.3420) },
-    { type: 'way', id: 9112, tags: { landuse: 'farmland', name: '農田' }, geometry: ring(24.2028, 121.3440) },
-    { type: 'way', id: 9113, tags: { natural: 'wood', name: '森林' }, geometry: ring(24.2000, 121.3380, 0.002) },
-    { type: 'way', id: 9114, tags: { natural: 'bare_rock' }, geometry: ring(24.2000, 121.3410, 0.0016) },
-    { type: 'way', id: 9115, tags: { natural: 'wetland' }, geometry: ring(24.2000, 121.3440, 0.0016) },
-    { type: 'way', id: 9116, tags: { landuse: 'cemetery' }, geometry: ring(24.1980, 121.3380, 0.0015) },
-    { type: 'way', id: 9117, tags: { amenity: 'parking' }, geometry: ring(24.1980, 121.3405, 0.0014) },
-    { type: 'way', id: 9118, tags: { power: 'plant', 'plant:source': 'solar' }, geometry: ring(24.1980, 121.3430, 0.0015) },
-    { type: 'way', id: 9119, tags: { leisure: 'marina' }, geometry: ring(24.1960, 121.3400, 0.002) },
-    { type: 'way', id: 9120, tags: { leisure: 'pitch', sport: 'tennis' }, geometry: ring(24.1960, 121.3430, 0.0008) },
-    { type: 'way', id: 9121, tags: { leisure: 'track' }, geometry: ring(24.1960, 121.3445, 0.001) },
-    { type: 'way', id: 9130, tags: { building: 'commercial', height: '18' }, geometry: ring(24.2040, 121.3460, 0.0004) },
-    { type: 'way', id: 9131, tags: { building: 'barn', height: '7' }, geometry: ring(24.2040, 121.3468, 0.0003) },
-    { type: 'way', id: 9132, tags: { building: 'pagoda', height: '14' }, geometry: ring(24.2040, 121.3476, 0.0003) },
-  );
-
-  await mockFeatures(page, { delayMs: 10, elements });
+  // First abort satellite tiles at the browser-context level (catches Service
+  // Worker fetches from public/sw.js too) to prove micro-POIs alone do NOT
+  // enable #tv-toggle-effects.
+  const ctx = page.context();
+  const satPattern = /server\.arcgisonline\.com\/.*World_Imagery/;
+  await ctx.route(satPattern, (route) => route.abort());
   await openWithRoute(page);
   await open3dForCurrentRoute(page);
+  await expect(page.locator('#terrain-canvas-wrap canvas')).toHaveCount(1, { timeout: 30_000 });
   await expect(page.locator('#tv-loading')).toBeHidden({ timeout: 30_000 });
-  await expect(page.locator('#terrain-canvas-wrap canvas')).toBeVisible();
+  await expect(page.locator('#tv-toggle-effects')).toBeDisabled();
 
-  // 特效 is enabled only when the build actually placed point landmarks, so this
-  // proves the new node classes were classified, modelled and added to the scene.
+  // Now enable mocked satellite imagery with forest + geology + man-made roof patches.
+  const satPng = makeSyntheticSatellitePng(16);
+  await ctx.unroute(satPattern);
+  await ctx.route(satPattern, (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' }, body: satPng })
+  );
+  await page.locator('#tv-toggle-satellite').click();
   await expect(page.locator('#tv-toggle-effects')).toBeEnabled({ timeout: 20_000 });
 
   expect(errors).toEqual([]);
@@ -835,4 +806,37 @@ test('3D 地形：只有一個航點時以該航點為中心建立地形', async
   await expect(page.locator('#terrain-canvas-wrap canvas')).toBeVisible();
   await expect(page.locator('#tv-wp-count')).toHaveText('(1)');
   expect(errors).toEqual([]);
+});
+
+test('3D terrain: no 2D/3D pill remains; back button and Escape exit cleanly (popovers first)', async ({ page }) => {
+  await mockElevation(page, { delayMs: 30 });
+  await mockFeatures(page);
+  await openWithRoute(page);
+
+  await open3dForCurrentRoute(page);
+  await expect(page.locator('#terrain-viewer')).not.toHaveClass(/hidden/);
+  await expect(page.locator('#tv-loading')).toBeHidden({ timeout: 20_000 });
+
+  await expect(page.locator('.view-mode-toggle')).toHaveCount(0);
+  await expect(page.locator('#tv-view-2d')).toHaveCount(0);
+  await expect(page.locator('#tv-view-3d')).toHaveCount(0);
+  await expect(page.locator('#tv-back-btn')).toBeVisible();
+
+  // First Escape closes the open 列印 menu without leaving 3D.
+  await page.locator('#tv-export-btn').click();
+  await expect(page.locator('#tv-export-menu')).not.toHaveClass(/hidden/);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#tv-export-menu')).toHaveClass(/hidden/);
+  await expect(page.locator('#terrain-viewer')).not.toHaveClass(/hidden/);
+
+  // Second Escape closes the 3D viewer.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#terrain-viewer')).toHaveClass(/hidden/);
+
+  // Reopen and leave via the toolbar back button.
+  await open3dForCurrentRoute(page);
+  await expect(page.locator('#terrain-viewer')).not.toHaveClass(/hidden/);
+  await expect(page.locator('#tv-loading')).toBeHidden({ timeout: 20_000 });
+  await page.locator('#tv-back-btn').click();
+  await expect(page.locator('#terrain-viewer')).toHaveClass(/hidden/);
 });

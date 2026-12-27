@@ -586,9 +586,7 @@ assert.equal(planSpurRetraction(nearRoute, nearWps, nearTs, geoRing, { offShapeM
   assert.deepEqual(TerrainViewer._classifyFeature({ natural: 'cliff', name: '錐麓斷崖' }), {
     group: 'structure', kind: 'structure', cls: 'cliff',
   });
-  assert.deepEqual(TerrainViewer._classifyFeature({ aerialway: 'gondola', name: '貓空纜車' }), {
-    group: 'line', kind: 'aerialway', cls: 'aerialway', sub: 'gondola',
-  });
+  assert.equal(TerrainViewer._classifyFeature({ aerialway: 'gondola', name: '貓空纜車' }), null);
   assert.deepEqual(TerrainViewer._classifyFeature({ railway: 'narrow_gauge', bridge: 'yes', name: '阿里山林鐵' }), {
     group: 'line', kind: 'rail', cls: 'railway', bridge: true, bridgeType: 'yes', tunnel: false,
   });
@@ -598,9 +596,7 @@ assert.equal(planSpurRetraction(nearRoute, nearWps, nearTs, geoRing, { offShapeM
   assert.deepEqual(TerrainViewer._classifyFeature({ highway: 'primary', tunnel: 'yes', name: '雪山隧道' }), {
     group: 'line', kind: 'road', cls: 'major', bridge: false, bridgeType: null, tunnel: true,
   });
-  assert.deepEqual(TerrainViewer._classifyFeature({ power: 'line' }), {
-    group: 'line', kind: 'power', cls: 'power_line',
-  });
+  assert.equal(TerrainViewer._classifyFeature({ power: 'line' }), null);
   assert.deepEqual(TerrainViewer._classifyFeature({ leisure: 'pitch', name: '棒球場' }), {
     group: 'area', kind: 'sport', cls: 'pitch', sport: 'pitch',
   });
@@ -615,49 +611,32 @@ assert.equal(planSpurRetraction(nearRoute, nearWps, nearTs, geoRing, { offShapeM
   assert.equal(TerrainViewer._buildingArch({ building: 'greenhouse' }), 'greenhouse');
   assert.equal(TerrainViewer._buildingArch({ building: 'industrial' }), 'industrial');
 
-  // Point landmark classification across all 22 categories
-  const pointCases = [
+  // Named topographic map labels only; micro-POIs & unnamed nodes are pruned.
+  const keptPointCases = [
     [{ natural: 'peak', name: '玉山主峰', ele: '3952' }, 'peak'],
     [{ natural: 'saddle', name: '八通關鞍部' }, 'saddle'],
     [{ waterway: 'waterfall', name: '十分瀑布' }, 'waterfall'],
-    [{ natural: 'hot_spring', name: '野溪溫泉' }, 'spring'],
-    [{ natural: 'cave_entrance', name: '蝙蝠洞' }, 'cave'],
-    [{ natural: 'stone', name: '夫妻石' }, 'rock'],
-    [{ natural: 'tree', denotation: 'natural_monument', name: '阿里山神木' }, 'sacred_tree'],
-    [{ natural: 'tree' }, 'tree'],
-    [{ amenity: 'shelter', shelter_type: 'gazebo', name: '觀景涼亭' }, 'pavilion'],
-    [{ tourism: 'alpine_hut', name: '排雲山莊' }, 'hut'],
-    [{ tourism: 'camp_site', name: '武陵露營區' }, 'camp_site'],
-    [{ amenity: 'place_of_worship', religion: 'christian', name: '玫瑰堂' }, 'church'],
-    [{ amenity: 'place_of_worship', religion: 'taoist', name: '指南宮' }, 'temple'],
-    [{ power: 'generator', 'generator:source': 'wind' }, 'wind_turbine'],
-    [{ power: 'tower' }, 'power_tower'],
-    [{ man_made: 'water_tower' }, 'water_tower'],
-    [{ man_made: 'lighthouse', name: '鵝鑾鼻燈塔' }, 'lighthouse'],
-    [{ man_made: 'chimney' }, 'chimney'],
-    [{ man_made: 'communications_tower' }, 'tower'],
-    [{ historic: 'castle', name: '安平古堡' }, 'castle'],
-    [{ historic: 'memorial', name: '紀念碑' }, 'monument'],
-    [{ tourism: 'viewpoint', name: '觀景台' }, 'viewpoint'],
-    [{ highway: 'trailhead', name: '塔塔加登山口' }, 'trailhead'],
-    [{ railway: 'station', name: '奮起湖車站' }, 'station'],
-    [{ aeroway: 'helipad' }, 'heliport'],
-    [{ amenity: 'parking' }, 'parking'],
-    [{ tourism: 'picnic_site' }, 'picnic'],
   ];
-  const mockViewer = {
-    _windTurbineRotors: [],
-    _fallbackLandmarkName: TerrainViewer.prototype._fallbackLandmarkName,
-    _buildPointModel: TerrainViewer.prototype._buildPointModel,
-  };
-  for (const [tags, expectedCls] of pointCases) {
-    const pt = TerrainViewer._classifyPoint(tags);
-    assert.ok(pt, `Expected _classifyPoint to classify ${JSON.stringify(tags)}`);
-    assert.equal(pt.cls, expectedCls);
-    const model = mockViewer._buildPointModel(expectedCls, 1.0, pt.h, 24.2133, 121.3472);
-    assert.ok(model && model.children.length > 0, `Expected _buildPointModel('${expectedCls}') to build non-empty THREE.Group`);
+  for (const [tags, expectedCls] of keptPointCases) {
+    assert.equal(TerrainViewer._classifyPoint(tags)?.cls, expectedCls);
   }
-  assert.ok(mockViewer._windTurbineRotors.length > 0, 'wind_turbine model should register its spinning rotor');
+  const prunedPointCases = [
+    { natural: 'peak' },
+    { natural: 'hot_spring', name: '野溪溫泉' },
+    { natural: 'cave_entrance', name: '蝙蝠洞' },
+    { natural: 'stone', name: '夫妻石' },
+    { natural: 'tree' },
+    { amenity: 'shelter', shelter_type: 'gazebo', name: '觀景涼亭' },
+    { tourism: 'alpine_hut', name: '排雲山莊' },
+    { tourism: 'camp_site', name: '武陵露營區' },
+    { power: 'generator', 'generator:source': 'wind' },
+    { power: 'tower' },
+    { man_made: 'water_tower' },
+    { amenity: 'parking' },
+  ];
+  for (const tags of prunedPointCases) {
+    assert.equal(TerrainViewer._classifyPoint(tags), null, `Expected pruned _classifyPoint for ${JSON.stringify(tags)}`);
+  }
 }
 
 console.log('Numeric regression ok');

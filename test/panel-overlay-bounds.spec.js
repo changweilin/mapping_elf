@@ -1,9 +1,9 @@
 import { openTool } from './helpers/openTool.js';
 import { test, expect } from '@playwright/test';
 
-// Overlay bounds contract for two floating controls that used to be unusable:
-//   - the 3D viewer's 列印 dropdown opens into the same band as the floating
-//     2D/3D pill (position:fixed at toolbar+10px), which used to paint over it.
+// Overlay bounds contract for floating controls that used to be unusable:
+//   - the 3D viewer's toolbar back button (#tv-back-btn) and 列印 dropdown
+//     must fit without overlapping on narrow phones and stay hittable.
 //   - 量測工具 / 繪圖板 ride above #bottom-panel; dragging the 分割線 up used to
 //     shove them off the top of the screen, taking the close X with them.
 
@@ -41,26 +41,38 @@ async function dragDivider(page, targetHeight) {
   await expect.poll(async () => (await bottom.boundingBox()).height).toBeGreaterThan(before);
 }
 
-test('3D toolbar 列印 dropdown paints above the 2D/3D pill on phones', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await boot(page);
+for (const size of [
+  { width: 390, height: 844 },
+  { width: 360, height: 640 },
+]) {
+  test(`3D toolbar back button and 列印 dropdown fit cleanly on phones (${size.width}x${size.height})`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await boot(page);
 
-  // Pure stacking contract — show the viewer chrome and its dropdown directly
-  // instead of paying for a full terrain build.
-  await page.evaluate(() => {
-    document.getElementById('terrain-viewer').classList.remove('hidden');
-    document.getElementById('tv-export-menu').classList.remove('hidden');
+    // Pure layout & stacking contract — show the viewer chrome and its dropdown
+    // directly instead of paying for a full terrain build.
+    await page.evaluate(() => {
+      document.getElementById('terrain-viewer').classList.remove('hidden');
+      document.getElementById('tv-export-menu').classList.remove('hidden');
+    });
+
+    await expect(page.locator('.view-mode-toggle')).toHaveCount(0);
+
+    const toolbar = await page.locator('.terrain-viewer-toolbar').boundingBox();
+    const back = await page.locator('#tv-back-btn').boundingBox();
+    const actions = await page.locator('.tv-toolbar-actions').boundingBox();
+    expect(back.x, 'back button starts inside toolbar').toBeGreaterThanOrEqual(toolbar.x);
+    expect(back.x + back.width, 'back button ends inside toolbar').toBeLessThanOrEqual(toolbar.x + toolbar.width);
+    expect(overlaps(back, actions), 'back button does not overlap toolbar actions').toBe(false);
+
+    const backPt = { x: back.x + back.width / 2, y: back.y + back.height / 2 };
+    expect(await page.evaluate((pt) => !!document.elementFromPoint(pt.x, pt.y)?.closest('#tv-back-btn'), backPt)).toBe(true);
+
+    const stlBtn = await page.locator('#tv-export-stl').boundingBox();
+    const stlPt = { x: stlBtn.x + stlBtn.width / 2, y: stlBtn.y + stlBtn.height / 2 };
+    expect(await page.evaluate((pt) => !!document.elementFromPoint(pt.x, pt.y)?.closest('#tv-export-stl'), stlPt)).toBe(true);
   });
-
-  const pill = await page.locator('.tv-view-mode-toggle').boundingBox();
-  const menu = await page.locator('#tv-export-menu').boundingBox();
-  // The overlap is what makes this a real test: at phone width the dropdown
-  // reaches back under the centred pill.
-  expect(overlaps(pill, menu), 'pill and 列印 menu overlap at 390px').toBe(true);
-
-  const p = intersectionCentre(pill, menu);
-  expect(await page.evaluate((pt) => !!document.elementFromPoint(pt.x, pt.y)?.closest('#tv-export-menu'), p)).toBe(true);
-});
+}
 
 for (const [label, size] of [
   ['portrait', { width: 390, height: 844 }],

@@ -2763,7 +2763,7 @@ btnTogglePanel.addEventListener('click', () => sidePanel.classList.toggle('open'
 // =========== 3D Terrain Viewer ===========
 const btnFavoriteQuick = document.getElementById('btn-favorite-quick');
 const btnView3d = document.getElementById('btn-view-3d');
-const tvView2d = document.getElementById('tv-view-2d');
+const tvBackBtn = document.getElementById('tv-back-btn');
 const terrainViewerEl = document.getElementById('terrain-viewer');
 const terrainCanvasWrap = document.getElementById('terrain-canvas-wrap');
 const tvRedrawBtn = document.getElementById('tv-redraw-btn');
@@ -2920,7 +2920,7 @@ const TERRAIN_ROUTE_CACHE_MAX = 8;
 // reopening the 3D page would silently re-hit Overpass every time. The Cache
 // API shares the browser's much larger storage-quota budget, so 圖資 now
 // reliably survives a page reload/reopen.
-const TERRAIN_FEATURES_CACHE_NAME = 'mapping-elf-terrain3d-features-v2';
+const TERRAIN_FEATURES_CACHE_NAME = 'mapping-elf-terrain3d-features-v3';
 const TERRAIN_FEATURES_URL_PREFIX = 'https://mapping-elf.local/terrain-features/';
 
 // --- 3D viewer display settings (persisted across reloads) ----------------
@@ -3586,6 +3586,9 @@ async function openTerrainViewer(cacheKey = null, opts = {}) {
       applyTerrainDisplayToViewer();
       updateTerrainToggleAvailability();
     });
+    terrainViewer.onProceduralReady?.(() => {
+      updateTerrainToggleAvailability();
+    });
 
     renderTerrainInfoPanel(routeData);
     // Apply the persisted display settings to the toolbar buttons + the prefs the
@@ -3639,6 +3642,28 @@ function closeTerrainViewer() {
   restoreTerrainCurrentRouteIfNeeded();
   clearTerrainOpenState();
   updateTerrainPlayerUI();
+}
+
+function closeTerrainTopLayerOrExit() {
+  if (!terrainViewerEl || terrainViewerEl.classList.contains('hidden')) return false;
+  if (tvExportMenu && !tvExportMenu.classList.contains('hidden')) {
+    closeTerrainExportMenu();
+    return true;
+  }
+  if (tpPlaylistMenu && !tpPlaylistMenu.classList.contains('hidden')) {
+    closeTerrainPlaylistMenu();
+    return true;
+  }
+  if (tpSpeedMenu && !tpSpeedMenu.classList.contains('hidden')) {
+    closeTerrainSpeedMenu();
+    return true;
+  }
+  if (tvMarkerDetail && !tvMarkerDetail.classList.contains('hidden')) {
+    hideTerrainMarkerDetail();
+    return true;
+  }
+  closeTerrainViewer();
+  return true;
 }
 
 function updateTerrainPlayerUI() {
@@ -3787,12 +3812,13 @@ async function refreshTerrainViewer() {
 
 btnFavoriteQuick?.addEventListener('click', handleAddFavorite);
 // 3D lives in the 環狀功能選單 alongside the other map features: picking it builds
-// the current route's terrain, and the pill inside the viewer flips back to 2D.
+// the current route's terrain, and the toolbar back button / Escape / native back
+// leaves the full-screen 3D view.
 btnView3d?.addEventListener('click', () => {
   closeRadialMenu();
   build3dForCurrentRoute();
 });
-tvView2d?.addEventListener('click', closeTerrainViewer);
+tvBackBtn?.addEventListener('click', closeTerrainViewer);
 tvRedrawBtn?.addEventListener('click', refreshTerrainViewer);
 
 // ---- 3D player playlist ---------------------------------------------------
@@ -4286,15 +4312,14 @@ function updateTerrainToggleAvailability() {
     tvToggleWeather.title = hasWeather ? '天氣（循環：開啟→關閉動畫→關閉提示）' : '此路線沒有天氣標記';
   }
 
-  // 特效 purely declutters the point-landmark models (peaks/trees/towers/
-  // viewpoints/monuments) — independent of weather — so it's only usable when
-  // this route actually has landmarks.
+  // Procedural terrain objects (vegetation / geology / man-made) generated from
+  // satellite recognition or mapped land-cover polygons.
   const hasLandmarks = terrainViewer.hasLandmarks?.() ?? false;
   if (tvToggleEffects) {
     tvToggleEffects.disabled = !hasLandmarks;
     tvToggleEffects.title = hasLandmarks
-      ? '地標裝飾（峰頂／樹木／高塔／觀景點／紀念碑模型）'
-      : '此區域沒有地標可顯示';
+      ? '程序化地景（依衛星圖辨識生成植被／地質／人造物 3D 效果）'
+      : '此區域尚無可生成的程序化地景';
   }
 
   const hasLabels = terrainViewer.hasContourLabels?.() ?? false;
@@ -5270,6 +5295,9 @@ window.addEventListener('resize', () => {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (!e.defaultPrevented && closeTerrainTopLayerOrExit()) {
+      return;
+    }
     if (isRadialMenuOpen()) {
       closeRadialMenu();
     } else if (hasActiveFeaturePanel()) {
@@ -17181,6 +17209,7 @@ function closeOpenWeatherCardsForBackButton() {
 }
 
 function handleNativeBackButton() {
+  if (closeTerrainTopLayerOrExit()) return;
   if (isVisibleOverlay(exportModal)) {
     closeExportModal();
     return;

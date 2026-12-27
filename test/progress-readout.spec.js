@@ -106,8 +106,8 @@ for (const device of DEVICES) {
       await boot(page, device);
       // The Leaflet zoom stack is what shares the top band with the readout on
       // the 2D map, and the overlay sits at z:10020 — above it — so the zoom
-      // buttons have to be MOVED out of the way, not painted over. (The 2D/3D
-      // pill lives inside the 3D viewer now; terrain-3d*.spec.js covers it.)
+      // buttons have to be MOVED out of the way, not painted over. (The 3D
+      // viewer uses its own toolbar back button; terrain-3d*.spec.js covers it.)
       const zoomOut = '.leaflet-control-zoom a:last-child';
       expect(await blockedBy(page, zoomOut), 'zoom-out before the readout').toBeNull();
 
