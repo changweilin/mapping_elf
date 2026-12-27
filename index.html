@@ -473,15 +473,21 @@
     </div>
 
     <div class="star-section">
-      <div class="shape-distance-row">
-        <label class="mr-label" for="star-inner-input" data-i18n="內半徑">內半徑</label>
-        <input type="number" id="star-inner-input" class="shape-distance-input" min="0" max="49.5" step="0.5" value="4">
-        <span class="mr-label">km</span>
-      </div>
-      <div class="shape-distance-row">
-        <label class="mr-label" for="star-outer-input" data-i18n="外半徑">外半徑</label>
-        <input type="number" id="star-outer-input" class="shape-distance-input" min="0.5" max="50" step="0.5" value="6">
-        <span class="mr-label">km</span>
+      <div class="shape-distance-row shape-grid-row">
+        <div class="shape-field-col">
+          <label class="mr-label" for="star-inner-input" data-i18n="內半徑">內半徑</label>
+          <div class="shape-input-with-unit">
+            <input type="number" id="star-inner-input" class="shape-distance-input" min="0" max="49.5" step="0.5" value="4">
+            <span class="mr-label">km</span>
+          </div>
+        </div>
+        <div class="shape-field-col">
+          <label class="mr-label" for="star-outer-input" data-i18n="外半徑">外半徑</label>
+          <div class="shape-input-with-unit">
+            <input type="number" id="star-outer-input" class="shape-distance-input" min="0.5" max="50" step="0.5" value="6">
+            <span class="mr-label">km</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -647,8 +653,8 @@
         <input type="checkbox" id="im-detail-weather">
       </label>
     </div>
-    <div class="weather-cache-settings">
-      <div class="settings-group-label">天氣快取</div>
+    <details class="star-details weather-cache-settings" id="weather-cache-details">
+      <summary data-i18n="天氣快取">天氣快取</summary>
       <div class="weather-cache-settings-grid">
         <label class="pace-check-opt weather-cache-toggle" title="優先套用附近已更新的天氣資料，減少重複 API 請求">
           <input type="checkbox" id="weather-cache-enable" checked>
@@ -677,7 +683,7 @@
         </label>
       </div>
       <div class="weather-cache-note">點擊「更新天氣」會清除臨時庫；清理條件依資料最後更新時間判斷。</div>
-    </div>
+    </details>
   </div>
 
   <div id="catchment-panel" class="measure-panel feature-panel hidden" role="group" aria-label="集水區">
@@ -775,19 +781,36 @@
            Lives inside .bp-chart-row so the panel's default-height math
            (handle + chart row) accounts for it automatically. -->
       <div id="route-summary-bar" class="route-summary-bar" aria-live="polite">
-        <div class="rsb-chip">
+        <div class="rsb-chip" title="距離">
+          <svg class="rsb-icon rsb-icon--distance" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+            <path d="M4 17l4-4 3 3 5-5 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="4" cy="17" r="2" fill="currentColor" />
+            <circle cx="20" cy="15" r="2" fill="currentColor" />
+          </svg>
           <span class="rsb-label">距離</span>
           <span class="rsb-value" id="rsb-distance">—</span>
         </div>
-        <div class="rsb-chip hidden" id="rsb-time-chip">
+        <div class="rsb-chip hidden" id="rsb-time-chip" title="預估時間">
+          <svg class="rsb-icon rsb-icon--time" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" />
+            <path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
           <span class="rsb-label">預估時間</span>
           <span class="rsb-value" id="rsb-time">—</span>
         </div>
-        <div class="rsb-chip">
+        <div class="rsb-chip" title="總爬升">
+          <svg class="rsb-icon rsb-icon--ascent" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+            <path d="M4 17l6-6 4 4 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M15 9h5v5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
           <span class="rsb-label">總爬升</span>
           <span class="rsb-value" id="rsb-ascent">—</span>
         </div>
-        <div class="rsb-chip">
+        <div class="rsb-chip" title="總下降">
+          <svg class="rsb-icon rsb-icon--descent" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+            <path d="M4 7l6 6 4-4 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M15 15h5v-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
           <span class="rsb-label">總下降</span>
           <span class="rsb-value" id="rsb-descent">—</span>
         </div>
@@ -1143,11 +1166,11 @@
             <span class="pace-unit">分</span>
           </div>
         </div>
-        <div class="pace-formula-note">
-          <div class="pace-note-title">公式摘要</div>
+        <details class="star-details pace-formula-note">
+          <summary class="pace-note-title" data-i18n="公式摘要">公式摘要</summary>
           <p>估時以「平地距離 / 平地速度 + 爬升 / 爬升率」為基礎；緩下坡會小幅加速，陡下坡會增加耗時。負重會降低速度並提高熱量估算，疲勞設定會在長時間移動後降低效率並插入休息。</p>
           <p>熱量使用分段 MET 估算：坡度、速度、體重與負重會一起影響 kcal；補給建議則以移動時間估算攝取量。</p>
-        </div>
+        </details>
         <div class="settings-divider"></div>
         <div class="settings-group-label">個人配速校正</div>
         <div class="pace-calibration-panel">
@@ -1760,7 +1783,7 @@
                 <li>標籤與卡片均支援 <span class="instr-key">集體連動</span></li>
               </ul>
             </div>
-            <div class="instr-group">
+            <div class="instr-group instr-group-desktop-only">
               <div class="instr-title"
                 style="font-weight: bold; color: var(--text-primary); margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
                 💻 電腦版快捷鍵</div>

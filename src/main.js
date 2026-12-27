@@ -530,6 +530,7 @@ function cancelActivePausableLoads() {
   cancelTerrain3DCatchments();
   cancelCardCatchmentComputes();
   cancelShapeGenerate();
+  cancelStarSolve();
   runs.forEach((run) => {
     run.cancelled = true;
     run.controller?.abort();
@@ -1501,6 +1502,9 @@ function _restoreSnapshot(snap) {
 
     // Close all weather cards — indices will change
     _wcStates.clear();
+    _wcTiledMode = false;
+    _wcTiledAutoOpenedCols.clear();
+    mapManager.setWeatherCardTiledMode(false);
     mapManager.closeWeatherPopup();
   } finally {
     history.suppressed = false;
@@ -2533,16 +2537,23 @@ function initWaypointSettings() {
       showNotification('未選取任何操作目標', 'warning');
       return;
     }
-    // Determine target mode (toggle based on first found or default)
+    let firstOpenIdx = -1;
     let firstOpenMode = null;
     for (const idx of targetCols) {
       if (_wcStates.has(idx)) {
+        firstOpenIdx = idx;
         firstOpenMode = _wcStates.get(idx);
         break;
       }
     }
-    const targetMode = firstOpenMode === 'full' ? 'compact' : 'full';
-    setWeatherCardModeForTargets(targetCols, targetMode, targetCols[0] ?? -1);
+    if (_wcTiledMode && firstOpenMode === 'full') {
+      collapseFromTiledMode(firstOpenIdx >= 0 ? firstOpenIdx : (targetCols[0] ?? -1), { explicitTargets: targetCols });
+    } else if (firstOpenMode === 'full') {
+      const entered = enterWeatherCardTiledMode(firstOpenIdx >= 0 ? firstOpenIdx : (targetCols[0] ?? -1), { explicitTargets: targetCols });
+      if (!entered) setWeatherCardModeForTargets(targetCols, 'compact', targetCols[0] ?? -1);
+    } else {
+      setWeatherCardModeForTargets(targetCols, 'full', targetCols[0] ?? -1);
+    }
     showNotification(`已切換 ${targetCols.length} 個天氣卡模式`, 'success', 1500);
   });
 
@@ -2617,6 +2628,7 @@ function updateMapWeatherIconVisibility() {
       }
     });
   }
+  mapManager._scheduleMobileMarkerDeclutter?.();
   updateElevationMarkers();
 }
 
@@ -3610,7 +3622,6 @@ async function openTerrainViewer(cacheKey = null, opts = {}) {
 }
 
 function closeTerrainViewer() {
-  cancelTerrain3DCatchments();     // abort any in-flight 集水區 compute
   if (terrainViewer) {
     if (terrainViewer.isLoading()) terrainViewer.abort();
     terrainViewer.pause();
@@ -4472,7 +4483,7 @@ async function loadTerrain3DCatchments() {
 // too much of a small canvas, so they open collapsed; on larger screens they
 // open expanded. Matches the 640px breakpoint the panels restyle at.
 function applyTerrainMobileDefaults() {
-  const collapsed = window.matchMedia('(max-width: 640px)').matches;
+  const collapsed = window.matchMedia('(max-width: 640px), (max-height: 500px) and (orientation: landscape)').matches;
   [[tvInfoPanel, tvInfoCollapse], [tvLiveHud, tvHudCollapse]].forEach(([panel, btn]) => {
     if (!panel) return;
     panel.classList.toggle('collapsed', collapsed);
@@ -4604,11 +4615,19 @@ window.addEventListener('keydown', (e) => {
 tvInfoCollapse?.addEventListener('click', () => {
   const collapsed = tvInfoPanel?.classList.toggle('collapsed');
   tvInfoCollapse.setAttribute('aria-expanded', String(!collapsed));
+  if (!collapsed && window.matchMedia('(max-height: 500px)').matches && tvLiveHud) {
+    tvLiveHud.classList.add('collapsed');
+    tvHudCollapse?.setAttribute('aria-expanded', 'false');
+  }
 });
 
 tvHudCollapse?.addEventListener('click', () => {
   const collapsed = tvLiveHud?.classList.toggle('collapsed');
   tvHudCollapse.setAttribute('aria-expanded', String(!collapsed));
+  if (!collapsed && window.matchMedia('(max-height: 500px)').matches && tvInfoPanel) {
+    tvInfoPanel.classList.add('collapsed');
+    tvInfoCollapse?.setAttribute('aria-expanded', 'false');
+  }
 });
 
 // ---- Marker / landmark detail popup ----
@@ -5151,7 +5170,8 @@ function closeAllFeaturePanels() {
 const BOTTOM_PANEL_CLEARANCE = 300;
 function bottomPanelLayoutOffset(panelH) {
   const toolbarH = document.querySelector('.toolbar')?.offsetHeight || 0;
-  return Math.max(0, Math.min(panelH, window.innerHeight - toolbarH - BOTTOM_PANEL_CLEARANCE));
+  const clearance = window.innerHeight >= 600 ? 360 : BOTTOM_PANEL_CLEARANCE;
+  return Math.max(0, Math.min(panelH, window.innerHeight - toolbarH - clearance));
 }
 
 function updateMapCenterVariables() {
@@ -5239,6 +5259,13 @@ radialBackdrop?.addEventListener('click', closeRadialMenu);
 
 window.addEventListener('resize', () => {
   updateMapCenterVariables();
+  if (_wcTiledMode) {
+    const highlighted = document.querySelector('#weather-card-tiled-layer .weather-card.is-highlighted');
+    const activeCol = highlighted ? Number(highlighted.dataset.colIdx) : mapManager.getTiledWeatherCardIndices()[0];
+    if (Number.isInteger(activeCol)) {
+      requestAnimationFrame(() => mapManager.scrollTiledWeatherCardIntoView(activeCol, 'auto'));
+    }
+  }
 });
 
 window.addEventListener('keydown', (e) => {
@@ -6094,7 +6121,7 @@ function saveShapeSettings() {
 [shapeDistanceInput, shapeAngleSelect, shapeTrimSpursInput, shapeModeSelect, shapeDirectionSelect].forEach((el) =>
   el?.addEventListener('change', () => {
     saveShapeSettings();
-    resetShapeGenerateButton();
+    if (!shapeGenerating) resetShapeGenerateButton();
   }));
 
 function shapeAllPoints() {
@@ -6415,15 +6442,16 @@ function ensureShapePreviewLayer() {
 }
 
 function clearShapeBoard() {
-  cancelShapeGenerate();
   if (shapeStrokes.length > 0) {
     pushShapeHistory();
   }
   shapeStrokes = [];
   shapeStrokesPending = null;
   shapeDrawing = false;
-  shapeRouteRun = null;
-  resetShapeGenerateButton();
+  if (!shapeGenerating) {
+    shapeRouteRun = null;
+    resetShapeGenerateButton();
+  }
   shapePreviewLayer?.clearLayers();
   if (shapeReadoutEl) shapeReadoutEl.innerHTML = '';
   syncShapePresetUI('');
@@ -6458,8 +6486,7 @@ function setShapeActive(active) {
         }
       }
     }
-  } else {
-    cancelShapeGenerate();
+  } else if (!shapeGenerating) {
     shapePreviewLayer?.clearLayers();
   }
   saveShapeBoardState();
@@ -7056,6 +7083,9 @@ async function generateShapeRoute() {
     let graphParams = null;
     const targetWp = mapManager.getSelectedWaypoint?.() || mapManager.getRecentWaypoint?.();
     const useFallbackGraph = shouldUseFallbackOsmGraph();
+    const initialMapBounds = mapManager.map.getBounds();
+    const initialMapCenter = mapManager.map.getCenter();
+    const initialCursor = mapManager.getRecentCoordinate?.() || null;
 
     busyTask.set({ detail: translatePhrase('取得周邊路網圖資...'), progress: 5 });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -7141,8 +7171,8 @@ async function generateShapeRoute() {
       if (angleShortlist.length > 0) bestAngleDeg = angleShortlist[0].angleDeg;
     } else {
       // No waypoints on map: automatically search visible viewport for anchor with highest shape similarity
-      const bounds = mapManager.map.getBounds();
-      const c = mapManager.map.getCenter();
+      const bounds = initialMapBounds;
+      const c = initialMapCenter;
       const viewportCenter = [c.lat, c.lng];
       const viewportBounds = {
         south: bounds.getSouth(),
@@ -7176,7 +7206,7 @@ async function generateShapeRoute() {
       await waitIfLoadPaused(run);
       if (run.cancelled) return;
 
-      const cursor = mapManager.getRecentCoordinate?.();
+      const cursor = initialCursor;
       optRes = await shapeSolverClient.call(
         'findViewportAnchor',
         {
@@ -7328,8 +7358,8 @@ async function generateShapeRoute() {
       await waitIfLoadPaused(run);
       if (run.cancelled) return;
 
-      const bounds = mapManager.map.getBounds();
-      const c = mapManager.map.getCenter();
+      const bounds = initialMapBounds;
+      const c = initialMapCenter;
       const viewportCenter = [c.lat, c.lng];
       const searchCenter = targetWp ? targetWp : viewportCenter;
       const sw = bounds.getSouthWest();
@@ -7380,7 +7410,7 @@ async function generateShapeRoute() {
             angleTolDeg: Math.max(angleTol, 180),
             direction,
             strokes: strokesSnapshot,
-            hintPoints: targetWp ? [targetWp] : (mapManager.getRecentCoordinate?.() ? [mapManager.getRecentCoordinate()] : []),
+            hintPoints: targetWp ? [targetWp] : (initialCursor ? [initialCursor] : []),
             travelMode,
             expandedSearch: true,
           },
@@ -8184,6 +8214,19 @@ let starResults = [];
 let starResultIndex = 0;
 let starSolveRun = null;
 let starSolving = false;
+
+function cancelStarSolve() {
+  if (starSolveRun) {
+    const run = starSolveRun;
+    starSolveRun = null;
+    starSolving = false;
+    run.cancelled = true;
+    run.controller?.abort();
+    unparkLoadRun(run);
+    pausableLoadRuns.delete(run);
+    run.busyTask?.end();
+  }
+}
 let starPlaceAbort = null;
 let starContextLayer = null;
 let starMagicLayer = null;
@@ -8610,9 +8653,12 @@ async function runStarSolve() {
   if (!categories.length) { showNotification('請至少選擇一種目標類別', 'warning', 2000); return; }
 
   ensureStarLayers();
-  const isConstellation = starSettings.magicShape === 'zodiac';
-  const outerM = starSettings.outerRadiusKm * 1000;
-  const innerM = isConstellation ? 0 : starSettings.innerRadiusKm * 1000;
+  const settingsSnapshot = { ...starSettings, categoryIds: [...starSettings.categoryIds] };
+  const centerSnapshot = { lat: starCenter.lat, lng: starCenter.lng };
+  const geometrySnapshot = starGeometry();
+  const isConstellation = settingsSnapshot.magicShape === 'zodiac';
+  const outerM = settingsSnapshot.outerRadiusKm * 1000;
+  const innerM = isConstellation ? 0 : settingsSnapshot.innerRadiusKm * 1000;
   const controller = new AbortController();
   const busyTask = beginRouteWeatherBusyTask({
     title: '魔法陣搜尋中',
@@ -8628,7 +8674,7 @@ async function runStarSolve() {
   registerPausableLoad(run);
 
   try {
-    const { pois, warnings } = await fetchPoisDetailed(starCenter, outerM, categories, innerM, {
+    const { pois, warnings } = await fetchPoisDetailed(centerSnapshot, outerM, categories, innerM, {
       signal: controller.signal,
       onCategoryResult: (progress) => {
         busyTask.set({
@@ -8650,8 +8696,7 @@ async function runStarSolve() {
     let patternName = null;
 
     if (isConstellation) {
-      const geometry = starGeometry();
-      const zodiacIndex = geometry.options?.zodiacIndex ?? 0;
+      const zodiacIndex = geometrySnapshot.options?.zodiacIndex ?? 0;
       const constellation = ZODIAC_CONSTELLATIONS[zodiacIndex];
       if (constellation) {
         patternName = `${constellation.name} (${constellation.latinName})`;
@@ -8667,7 +8712,7 @@ async function runStarSolve() {
       }
     }
 
-    const minRequiredPois = patternNodes ? patternNodes.length : starSettings.mode;
+    const minRequiredPois = patternNodes ? patternNodes.length : settingsSnapshot.mode;
     if (pois.length < minRequiredPois) {
       showNotification(
         patternNodes
@@ -8681,16 +8726,16 @@ async function runStarSolve() {
     }
 
     const iterator = solveStarFromPoisSteps(pois, {
-      mode: patternNodes ? patternNodes.length : starSettings.mode,
-      center: starCenter,
+      mode: patternNodes ? patternNodes.length : settingsSnapshot.mode,
+      center: centerSnapshot,
       radiusMeters: outerM,
       innerRadiusMeters: innerM,
-      maxResults: starSettings.maxResults,
-      angleToleranceDeg: starSettings.angleToleranceDeg,
-      candidatesPerSlot: starSettings.candidatesPerSlot,
-      rotationStepDeg: starSettings.rotationStepDeg,
-      searchStrategy: starSettings.searchStrategy,
-      hexCellRadiusMeters: starSettings.hexCellRadiusKm * 1000,
+      maxResults: settingsSnapshot.maxResults,
+      angleToleranceDeg: settingsSnapshot.angleToleranceDeg,
+      candidatesPerSlot: settingsSnapshot.candidatesPerSlot,
+      rotationStepDeg: settingsSnapshot.rotationStepDeg,
+      searchStrategy: settingsSnapshot.searchStrategy,
+      hexCellRadiusMeters: settingsSnapshot.hexCellRadiusKm * 1000,
       patternNodes,
       patternEdges,
       patternName,
@@ -8732,7 +8777,7 @@ async function runStarSolve() {
     emitTestEvent('star-solved', {
       resultCount: starResults.length,
       poiCount: pois.length,
-      mode: starSettings.mode,
+      mode: settingsSnapshot.mode,
       pointCount: starResults[0].points.length,
     });
   } catch (err) {
@@ -9107,6 +9152,9 @@ btnClearRoute.addEventListener('click', () => {
   clearImportedTrackSession();
   syncTrackModeUI();
   _wcStates.clear();
+  _wcTiledMode = false;
+  _wcTiledAutoOpenedCols.clear();
+  mapManager.setWeatherCardTiledMode(false);
   mapManager.closeWeatherPopup();
   mapManager.clearMapCursor();
   mapManager.clearWaypoints();
@@ -9154,6 +9202,11 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (activeColIdx !== -1) {
+    if (k === 'escape' && _wcTiledMode) {
+      e.preventDefault();
+      exitWeatherCardTiledMode(activeColIdx);
+      return;
+    }
     if (k === 'arrowleft') {
       e.preventDefault();
       navigateWeatherCard(activeColIdx, -1);
@@ -9166,15 +9219,22 @@ window.addEventListener('keydown', (e) => {
     }
     if (k === 'arrowup') {
       e.preventDefault();
-      const curMode = _wcStates.get(activeColIdx) || 'compact';
-      const nextMode = curMode === 'compact' ? 'full' : 'compact';
-      const targets = getWeatherCardInteractionIndices(activeColIdx, curMode);
-      setWeatherCardModeForTargets(targets, nextMode, activeColIdx);
-      highlightPoint(activeColIdx, false, { centerMap: nextMode === 'compact' });
+      cycleWeatherCardMode(activeColIdx);
       return;
     }
     if (k === 'arrowdown') {
       e.preventDefault();
+      if (_wcTiledMode) {
+        const autoOpened = new Set(_wcTiledAutoOpenedCols);
+        const fullCols = Array.from(_wcStates.entries())
+          .filter(([, m]) => m === 'full')
+          .map(([i]) => i);
+        fullCols.forEach(idx => closeWeatherCard(idx, {
+          centerAfterClose: idx === activeColIdx,
+          rememberMode: idx === activeColIdx || !autoOpened.has(idx),
+        }));
+        return;
+      }
       const targets = getWeatherCardInteractionIndices(activeColIdx, _wcStates.get(activeColIdx) || 'compact');
       targets.forEach(idx => closeWeatherCard(idx, { centerAfterClose: idx === activeColIdx }));
       return;
@@ -11736,6 +11796,9 @@ function loadFavorite(fav) {
     clearImportedTrackSession();
     if (typeof syncTrackModeUI === 'function') syncTrackModeUI();
     _wcStates.clear();
+    _wcTiledMode = false;
+    _wcTiledAutoOpenedCols.clear();
+    mapManager.setWeatherCardTiledMode(false);
     mapManager.closeWeatherPopup();
     mapManager.clearIntermediateMarkers();
 
@@ -12612,6 +12675,9 @@ const WEATHER_ROWS = [
 
 const WEATHER_CARD_TOP_STAT_ROWS = WEATHER_TOP_ROWS.filter(row => row.key === 'precipitation' || row.key === 'precipProb');
 const WEATHER_CARD_MIDDLE_ROWS = WEATHER_MIDDLE_ROWS;
+const WEATHER_CARD_CORE_MIDDLE_KEYS = new Set(['tempMax', 'tempMin', 'feelsLike', 'humidity', 'windSpeed', 'windGust']);
+const WEATHER_CARD_CORE_MIDDLE_ROWS = WEATHER_CARD_MIDDLE_ROWS.filter(row => WEATHER_CARD_CORE_MIDDLE_KEYS.has(row.key));
+const WEATHER_CARD_EXTRA_MIDDLE_ROWS = WEATHER_CARD_MIDDLE_ROWS.filter(row => !WEATHER_CARD_CORE_MIDDLE_KEYS.has(row.key));
 const WEATHER_CARD_BOTTOM_ROWS = WEATHER_BOTTOM_ROWS;
 
 // Reduced weather-card body shown when 詳細天氣資訊 is off for a point's class:
@@ -14897,6 +14963,7 @@ function renderWeatherPanel() {
       if (state) _wcStates.set(colIdx, state);
     });
     mapManager.closeWeatherPopup();
+    syncWeatherCardTiledModeState();
   }
   syncCatchmentBasins();
   const container = document.getElementById('weather-table-container');
@@ -16704,13 +16771,188 @@ function fetchCatchmentForUnloadedColumn(colIdx) {
 
 // Map of colIdx -> state ('compact' | 'full') for currently open weather cards
 let _wcStates = new Map();
+// Whether full weather cards are displayed in the tiled overlay layer.
+let _wcTiledMode = false;
+const _wcTiledAutoOpenedCols = new Set();
 // Last-seen card mode fallback; individual route cards also remember their own
 // last closed size by semantic weather-point key.
 let _wcLastMode = 'full';
 let _wcLastModes = new Map();
 
+function hasOpenFullWeatherCards() {
+  for (const mode of _wcStates.values()) {
+    if (mode === 'full') return true;
+  }
+  return false;
+}
+
+function syncWeatherCardTiledModeState() {
+  if (_wcTiledMode && !hasOpenFullWeatherCards()) {
+    _wcTiledMode = false;
+    _wcTiledAutoOpenedCols.clear();
+    mapManager.setWeatherCardTiledMode(false);
+  }
+}
+
+function getTiledTargetIndices(pivotColIdx) {
+  const openFull = Array.from(_wcStates.entries())
+    .filter(([, m]) => m === 'full')
+    .map(([i]) => i);
+  let targets;
+  if (openFull.length >= 2) {
+    targets = openFull;
+  } else {
+    const collective = getCollectiveIndices(pivotColIdx)
+      .filter(i => hasLoadedWeatherCardInfo(i) && cardDetailUnlocked(i));
+    if (collective.length >= 2) {
+      targets = collective;
+    } else {
+      targets = weatherPoints
+        .map((_, i) => i)
+        .filter(i => isPointIconVisible(i) && hasLoadedWeatherCardInfo(i) && cardDetailUnlocked(i));
+    }
+  }
+  const unique = new Set(targets.filter(i => i >= 0 && i < weatherPoints.length && hasLoadedWeatherCardInfo(i) && cardDetailUnlocked(i)));
+  if (pivotColIdx >= 0 && pivotColIdx < weatherPoints.length && hasLoadedWeatherCardInfo(pivotColIdx) && cardDetailUnlocked(pivotColIdx)) {
+    unique.add(pivotColIdx);
+  }
+  return Array.from(unique).sort((a, b) => a - b);
+}
+
+function resolveTiledFocusIdx(pivotColIdx = -1) {
+  if (pivotColIdx >= 0 && _wcStates.get(pivotColIdx) === 'full') {
+    return pivotColIdx;
+  }
+  const highlighted = document.querySelector('#weather-card-tiled-layer .weather-card.is-highlighted');
+  const hiIdx = highlighted ? Number(highlighted.dataset.colIdx) : -1;
+  if (hiIdx >= 0 && _wcStates.get(hiIdx) === 'full') {
+    return hiIdx;
+  }
+  for (const [idx, mode] of _wcStates.entries()) {
+    if (mode === 'full') return idx;
+  }
+  return -1;
+}
+
+function enterWeatherCardTiledMode(pivotColIdx, options = {}) {
+  let targets;
+  if (Array.isArray(options.explicitTargets) && options.explicitTargets.length > 0) {
+    const unique = new Set(
+      options.explicitTargets.filter(
+        i => i >= 0 && i < weatherPoints.length && hasLoadedWeatherCardInfo(i) && cardDetailUnlocked(i)
+      )
+    );
+    targets = Array.from(unique).sort((a, b) => a - b);
+  } else {
+    targets = getTiledTargetIndices(pivotColIdx);
+  }
+  if (!targets.length) return false;
+  _wcTiledAutoOpenedCols.clear();
+  targets.forEach((idx) => {
+    if (_wcStates.get(idx) !== 'full') _wcTiledAutoOpenedCols.add(idx);
+  });
+  _wcTiledMode = true;
+  mapManager.setWeatherCardTiledMode(true);
+  targets.forEach(idx => _wcStates.set(idx, 'full'));
+  targets.forEach(idx => _renderWeatherCard(idx));
+  syncCatchmentBasins();
+  const focusIdx = targets.includes(pivotColIdx) ? pivotColIdx : targets[0];
+  highlightPoint(focusIdx, false, { centerFullCard: false, centerMap: true, scrollTiledCard: false });
+  requestAnimationFrame(() => mapManager.scrollTiledWeatherCardIntoView(focusIdx, 'auto'));
+  return true;
+}
+
+function exitWeatherCardTiledMode(pivotColIdx = -1) {
+  if (!_wcTiledMode) return;
+  const focusIdx = resolveTiledFocusIdx(pivotColIdx);
+  const autoOpened = new Set(_wcTiledAutoOpenedCols);
+  _wcTiledAutoOpenedCols.clear();
+  _wcTiledMode = false;
+  mapManager.setWeatherCardTiledMode(false);
+  if (isMobileWeatherCardCenterMode() && focusIdx >= 0) {
+    Array.from(_wcStates.keys()).forEach((idx) => {
+      if (idx !== focusIdx && _wcStates.get(idx) === 'full') {
+        closeWeatherCard(idx, { rememberMode: false });
+      }
+    });
+  } else {
+    autoOpened.forEach((idx) => {
+      if (idx !== focusIdx && _wcStates.get(idx) === 'full') {
+        closeWeatherCard(idx, { rememberMode: false });
+      }
+    });
+  }
+  _wcStates.forEach((_, idx) => _renderWeatherCard(idx));
+  syncCatchmentBasins();
+  if (focusIdx >= 0 && _wcStates.has(focusIdx)) {
+    highlightPoint(focusIdx, false, { centerFullCard: true });
+  }
+}
+
+function collapseFromTiledMode(pivotColIdx = -1, options = {}) {
+  if (!_wcTiledMode) return;
+  const focusIdx = resolveTiledFocusIdx(pivotColIdx);
+  const openFull = Array.from(_wcStates.entries())
+    .filter(([, m]) => m === 'full')
+    .map(([i]) => i);
+  const autoOpened = new Set(_wcTiledAutoOpenedCols);
+  let compactTargets;
+  if (Array.isArray(options.explicitTargets) && options.explicitTargets.length > 0) {
+    compactTargets = options.explicitTargets.filter(
+      i => i >= 0 && i < weatherPoints.length && hasLoadedWeatherCardInfo(i)
+    );
+  } else if (isMobileWeatherCardCenterMode()) {
+    compactTargets = focusIdx >= 0 ? [focusIdx] : [];
+  } else {
+    const nonAuto = openFull.filter(i => !autoOpened.has(i));
+    compactTargets = nonAuto.length > 0 ? nonAuto : (focusIdx >= 0 ? [focusIdx] : []);
+  }
+  _wcTiledMode = false;
+  _wcTiledAutoOpenedCols.clear();
+  mapManager.setWeatherCardTiledMode(false);
+  const compactSet = new Set(compactTargets);
+  openFull.forEach((idx) => {
+    if (!compactSet.has(idx)) closeWeatherCard(idx, { rememberMode: false });
+  });
+  compactTargets.forEach((idx) => {
+    setWeatherCardMode(idx, 'compact');
+    rememberWeatherCardMode(idx, 'compact');
+  });
+  if (focusIdx >= 0 && compactSet.has(focusIdx)) {
+    highlightPoint(focusIdx, false, { centerMap: true });
+  }
+}
+
+function toggleWeatherCardTiledMode(colIdx) {
+  if (_wcTiledMode) exitWeatherCardTiledMode(colIdx);
+  else enterWeatherCardTiledMode(colIdx);
+}
+
+function getCurrentWeatherCardCycleState(colIdx) {
+  const mode = _wcStates.get(colIdx) || 'compact';
+  return (mode === 'full' && _wcTiledMode) ? 'tiled' : mode;
+}
+
+function cycleWeatherCardMode(colIdx) {
+  const curState = getCurrentWeatherCardCycleState(colIdx);
+  if (curState === 'compact') {
+    if (blockLockedCardExpand(colIdx, 'compact')) return;
+    const targets = getWeatherCardInteractionIndices(colIdx, 'compact');
+    setWeatherCardModeForTargets(targets, 'full', colIdx);
+    highlightPoint(colIdx, false, { centerMap: false });
+  } else if (curState === 'full') {
+    if (!enterWeatherCardTiledMode(colIdx)) {
+      const targets = getWeatherCardInteractionIndices(colIdx, 'full');
+      setWeatherCardModeForTargets(targets, 'compact', colIdx);
+      highlightPoint(colIdx, false, { centerMap: true });
+    }
+  } else {
+    collapseFromTiledMode(colIdx);
+  }
+}
+
 function isMobileWeatherCardCenterMode() {
-  return window.matchMedia('(max-width: 768px)').matches;
+  return window.matchMedia('(max-width: 768px), (max-height: 500px) and (orientation: landscape)').matches;
 }
 
 function getWeatherCardModeMemoryKey(colIdx) {
@@ -16719,7 +16961,7 @@ function getWeatherCardModeMemoryKey(colIdx) {
 }
 
 function rememberWeatherCardMode(colIdx, mode) {
-  if (mode !== 'compact' && mode !== 'full') return;
+  if (mode !== 'compact' && mode !== 'full' && mode !== 'tiled') return;
   _wcLastMode = mode;
   _wcLastModes.set(getWeatherCardModeMemoryKey(colIdx), mode);
 }
@@ -16734,7 +16976,7 @@ function getWeatherCardInteractionIndices(colIdx, mode = _wcStates.get(colIdx) |
 }
 
 function closeOtherOpenWeatherCardsOnMobile(colIdx, mode = 'full') {
-  if (!isMobileWeatherCardCenterMode() || mode !== 'full') return;
+  if (_wcTiledMode || !isMobileWeatherCardCenterMode() || mode !== 'full') return;
   Array.from(_wcStates.keys()).forEach((openIdx) => {
     if (openIdx !== colIdx && _wcStates.get(openIdx) === 'full') closeWeatherCard(openIdx);
   });
@@ -16744,6 +16986,7 @@ function setWeatherCardModeForTargets(targets, mode, pivotIdx, options = {}) {
   if (!targets.length) return;
   const pivot = targets.includes(pivotIdx) ? pivotIdx : targets[0];
   if (
+    !_wcTiledMode &&
     isMobileWeatherCardCenterMode() &&
     mode === 'full' &&
     targets.length > 1
@@ -16847,7 +17090,13 @@ function openWeatherCard(colIdx, options = {}) {
     if (options.notify !== false) showWeatherNotLoadedNotice();
     return false;
   }
-  const mode = getWeatherCardPreferredMode(colIdx);
+  let mode = getWeatherCardPreferredMode(colIdx);
+  if (mode === 'tiled') {
+    if (cardDetailUnlocked(colIdx)) {
+      return enterWeatherCardTiledMode(colIdx);
+    }
+    mode = 'compact';
+  }
   closeOtherOpenWeatherCardsOnMobile(colIdx, mode);
   _wcStates.set(colIdx, mode);
   _renderWeatherCard(colIdx);
@@ -16877,14 +17126,21 @@ function handleWeatherIconInteraction(colIdx) {
   }
 
   const preferredMode = _wcStates.get(colIdx) || getWeatherCardPreferredMode(colIdx);
-  const collectiveCols = getWeatherCardInteractionIndices(colIdx, preferredMode);
+  if (!_wcStates.has(colIdx) && preferredMode === 'tiled') {
+    if (cardDetailUnlocked(colIdx)) {
+      enterWeatherCardTiledMode(colIdx);
+      return;
+    }
+  }
+  const effectivePreferredMode = preferredMode === 'tiled' ? 'compact' : preferredMode;
+  const collectiveCols = getWeatherCardInteractionIndices(colIdx, effectivePreferredMode);
   if (collectiveCols.length > 1) {
     // Collective toggle based on the state of the target point
     const isAlreadyOpen = _wcStates.has(colIdx);
     if (isAlreadyOpen) {
       collectiveCols.forEach(ci => closeWeatherCard(ci, { centerAfterClose: ci === colIdx }));
     } else {
-      setWeatherCardModeForTargets(collectiveCols, preferredMode, colIdx, { notify: false });
+      setWeatherCardModeForTargets(collectiveCols, effectivePreferredMode, colIdx, { notify: false });
       // Sync highlight so keyboard/centering targets this group
       highlightPoint(colIdx);
     }
@@ -16898,13 +17154,15 @@ function handleWeatherIconInteraction(colIdx) {
 /** Close a specific weather card. */
 function closeWeatherCard(colIdx, options = {}) {
   const prev = _wcStates.get(colIdx);
-  rememberWeatherCardMode(colIdx, prev);
+  const rememberedMode = (_wcTiledMode && prev === 'full') ? 'tiled' : prev;
+  if (options.rememberMode !== false) rememberWeatherCardMode(colIdx, rememberedMode);
   _wcStates.delete(colIdx);
   // Keep the catchment/weather choice AND (for catchment cards) the basin overlay
   // so closing/minimizing the card still shows the range on the map; the overlay
   // only clears on toggle-to-weather or a route rebuild (clearAllCardCatchments).
   if (!isCatchmentView(colIdx)) clearCardCatchment(colIdx);
   mapManager.closeWeatherPopup(colIdx, { animate: true });
+  syncWeatherCardTiledModeState();
   if (options.centerAfterClose === true && prev === 'full') {
     highlightPoint(colIdx, false, { centerMap: true, centerFullCard: false });
   }
@@ -16985,6 +17243,7 @@ function setWeatherCardMode(colIdx, mode, options = {}) {
   const prevMode = _wcStates.get(colIdx);
   _wcStates.set(colIdx, mode);
   _renderWeatherCard(colIdx);
+  if (mode !== 'full') syncWeatherCardTiledModeState();
   syncCatchmentBasins();   // ensure this point's basin matches its catchment-view choice
   if (
     options.centerOnMobileExpand === true &&
@@ -16997,6 +17256,24 @@ function setWeatherCardMode(colIdx, mode, options = {}) {
 
 /** Navigate a specific card holder to the next/prev point that has weather data. */
 function navigateWeatherCard(colIdx, delta) {
+  if (_wcTiledMode) {
+    const tiledCols = mapManager.getTiledWeatherCardIndices();
+    const cols = tiledCols.length > 0
+      ? tiledCols
+      : Array.from(_wcStates.entries()).filter(([, m]) => m === 'full').map(([i]) => i).sort((a, b) => a - b);
+    if (cols.length > 1) {
+      const curPos = cols.indexOf(colIdx);
+      const nextPos = curPos < 0
+        ? (delta > 0 ? 0 : cols.length - 1)
+        : (curPos + delta + cols.length) % cols.length;
+      const nextColIdx = cols[nextPos];
+      if (nextColIdx !== colIdx) {
+        highlightPoint(nextColIdx, false, { centerFullCard: false, centerMap: true, scrollTiledCard: true });
+      }
+      return;
+    }
+  }
+
   // Find all column indices that have weather icons AND whose icon type is visible
   const colsWithWeather = [];
 
@@ -17064,6 +17341,13 @@ function buildWeatherCardSectionHtml(rows, val, windyUrlForLayer, extraClass = '
   });
   html += `</div>`;
   return html;
+}
+
+function buildWeatherCardMiddleHtml(val, windyUrlForLayer) {
+  const isMobile = !!window.matchMedia?.('(max-width: 768px), (max-height: 500px) and (orientation: landscape)')?.matches;
+  const coreHtml = buildWeatherCardSectionHtml(WEATHER_CARD_CORE_MIDDLE_ROWS, val, windyUrlForLayer);
+  const extraHtml = buildWeatherCardSectionHtml(WEATHER_CARD_EXTRA_MIDDLE_ROWS, val, windyUrlForLayer, 'wc-extra-grid');
+  return `${coreHtml}<details class="wc-extra-details"${isMobile ? '' : ' open'}><summary class="wc-extra-summary">${t('更多指標')}</summary>${extraHtml}</details>`;
 }
 
 // ---- Weather-card catchment view (shared by waypoint + cursor cards) --------
@@ -17583,10 +17867,21 @@ function colorWithAlpha(color, alpha) {
 
 function buildCompactWeatherValuesHtml(values) {
   const safeValues = values
-    .map(value => String(value ?? '').trim())
-    .filter(value => value && value !== '??');
-  const itemHtml = (safeValues.length ? safeValues : ['??'])
-    .map(value => `<span class="wc-compact-value">${_escapeHtml(value)}</span>`)
+    .map((entry) => {
+      if (entry && typeof entry === 'object') {
+        return {
+          metric: String(entry.metric || '').trim(),
+          value: String(entry.value ?? '').trim(),
+        };
+      }
+      return { metric: '', value: String(entry ?? '').trim() };
+    })
+    .filter(item => item.value && item.value !== '??');
+  const itemHtml = (safeValues.length ? safeValues : [{ metric: '', value: '??' }])
+    .map(({ metric, value }) => {
+      const metricAttr = metric ? ` data-metric="${_escapeHtml(metric)}"` : '';
+      return `<span class="wc-compact-value"${metricAttr}>${_escapeHtml(value)}</span>`;
+    })
     .join('');
   return `<span class="wc-compact-data-viewport">
     <span class="wc-compact-marquee">
@@ -17631,6 +17926,7 @@ function _renderWeatherCard(colIdx) {
   if (!info || info.isLoaded === false) {
     mapManager.closeWeatherPopup(colIdx);
     _wcStates.delete(colIdx);
+    syncWeatherCardTiledModeState();
     return;
   }
 
@@ -17692,6 +17988,9 @@ function _renderWeatherCard(colIdx) {
     html += `<svg viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z" fill="currentColor"/></svg></button>`;
     html += `<button class="wc-btn q-next" title="下一個點">`;
     html += `<svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" fill="currentColor"/></svg></button>`;
+    const tileTitle = _wcTiledMode ? '取消並排' : '並排卡片';
+    html += `<button class="wc-btn q-tile${_wcTiledMode ? ' is-active' : ''}" type="button" title="${tileTitle}" aria-label="${tileTitle}" aria-pressed="${_wcTiledMode ? 'true' : 'false'}">`;
+    html += `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z" fill="currentColor"/></svg></button>`;
     html += `<button class="wc-btn q-toggle" title="收縮">`;
     html += `<svg viewBox="0 0 24 24"><path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z" fill="currentColor"/></svg></button>`;
     html += `<button class="wc-btn q-close" title="關閉">`;
@@ -17707,7 +18006,12 @@ function _renderWeatherCard(colIdx) {
     html += `<button class="wc-compact-icon q-close" type="button" title="Close weather card" aria-label="Close weather card">${buildWeatherRoundIconHtml(displayWeatherIcon, 'wc-compact-weather-icon')}</button>`;
     const expandLabel = detailUnlocked ? 'Expand weather details' : 'Details locked: enable and load weather / catchment first';
     html += `<button class="wc-compact-data q-toggle${detailUnlocked ? '' : ' is-locked'}" type="button" title="${expandLabel}" aria-label="${expandLabel}"${detailUnlocked ? '' : ' aria-disabled="true"'}>`;
-    html += buildCompactWeatherValuesHtml([temp, precipitation, precipProb, windSpeed]);
+    html += buildCompactWeatherValuesHtml([
+      { metric: 'temp', value: temp },
+      { metric: 'precipitation', value: precipitation },
+      { metric: 'precipProb', value: precipProb },
+      { metric: 'windSpeed', value: windSpeed },
+    ]);
     html += `</button>`;
     html += `</div>`;
   } else {
@@ -17730,7 +18034,7 @@ function _renderWeatherCard(colIdx) {
       html += buildWeatherCardSectionHtml(WEATHER_CARD_MINIMAL_ROWS, val, (layer) => buildWindyUrl(pt.lat, pt.lng, dateStr, hour, layer), 'wc-top-stats');
     } else {
       html += buildWeatherCardSectionHtml(WEATHER_CARD_TOP_STAT_ROWS, val, (layer) => buildWindyUrl(pt.lat, pt.lng, dateStr, hour, layer), 'wc-top-stats');
-      html += buildWeatherCardSectionHtml(WEATHER_CARD_MIDDLE_ROWS, val, (layer) => buildWindyUrl(pt.lat, pt.lng, dateStr, hour, layer));
+      html += buildWeatherCardMiddleHtml(val, (layer) => buildWindyUrl(pt.lat, pt.lng, dateStr, hour, layer));
       html += buildWeatherCardSectionHtml(WEATHER_CARD_BOTTOM_ROWS, val, (layer) => buildWindyUrl(pt.lat, pt.lng, dateStr, hour, layer), 'wc-bottom-facts');
 
       const windyUrl = buildWindyUrl(pt.lat, pt.lng, dateStr, hour);
@@ -17851,7 +18155,7 @@ function _buildCursorWeatherCardHtml(lat, lng, dateStr, hour, data, status) {
     html += `<div class="wc-catchment"></div>`;
   } else if (status === 'ok') {
     html += buildWeatherCardSectionHtml(WEATHER_CARD_TOP_STAT_ROWS, val, (layer) => buildWindyUrl(lat, lng, dateStr, hour, layer), 'wc-top-stats');
-    html += buildWeatherCardSectionHtml(WEATHER_CARD_MIDDLE_ROWS, val, (layer) => buildWindyUrl(lat, lng, dateStr, hour, layer));
+    html += buildWeatherCardMiddleHtml(val, (layer) => buildWindyUrl(lat, lng, dateStr, hour, layer));
     html += buildWeatherCardSectionHtml(WEATHER_CARD_BOTTOM_ROWS, val, (layer) => buildWindyUrl(lat, lng, dateStr, hour, layer), 'wc-bottom-facts');
 
     const windyUrl = buildWindyUrl(lat, lng, dateStr, hour);
@@ -17943,6 +18247,9 @@ function isWeatherCardBlankClickTarget(target, root) {
     '.wc-now-row',
     '.wc-view-toggle',
     '.wc-catchment',
+    'details',
+    'summary',
+    '.wc-extra-details',
   ].join(',');
   const contentOrControl = target.closest(contentOrControlSelector);
   if (contentOrControl && root.contains(contentOrControl)) return false;
@@ -17961,17 +18268,24 @@ function _bindWeatherCardEvents(colIdx, wrapper) {
     // Requirement: Don't highlight when clicking inputs/selects in the card
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.target.closest('.clickable-coords')) return;
-    if (isWeatherCardBlankClickTarget(e.target, root)) {
+    const inTiledLayer = _wcTiledMode || !!root.closest('.weather-card-tiled-layer');
+    if (!inTiledLayer && isWeatherCardBlankClickTarget(e.target, root)) {
       e.stopPropagation();
       const targets = getWeatherCardInteractionIndices(colIdx, _wcStates.get(colIdx) || 'full');
       setWeatherCardModeForTargets(targets, 'compact', colIdx);
       highlightPoint(colIdx, false, { centerMap: true });
       return;
     }
-    highlightPoint(colIdx, false, { centerFullCard: true });
+    highlightPoint(colIdx, false, inTiledLayer
+      ? { centerFullCard: false, centerMap: true, scrollTiledCard: false }
+      : { centerFullCard: true });
   });
 
   // Button clicks
+  root.querySelector('.q-tile')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleWeatherCardTiledMode(colIdx);
+  });
   root.querySelector('.q-close')?.addEventListener('click', (e) => {
     e.stopPropagation();
     const targets = getWeatherCardInteractionIndices(colIdx, _wcStates.get(colIdx) || 'compact');
@@ -17984,6 +18298,10 @@ function _bindWeatherCardEvents(colIdx, wrapper) {
   });
   root.querySelector('.q-toggle')?.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (_wcTiledMode && _wcStates.get(colIdx) === 'full') {
+      collapseFromTiledMode(colIdx);
+      return;
+    }
     const curMode = _wcStates.get(colIdx) || 'compact';
     if (blockLockedCardExpand(colIdx, curMode)) return;
     const nextMode = curMode === 'compact' ? 'full' : 'compact';
@@ -18126,6 +18444,7 @@ function _bindWeatherCardEvents(colIdx, wrapper) {
 
   root.addEventListener('touchend', (e) => {
     cancelNamePeek();
+    if (_wcTiledMode || root.closest('.weather-card-tiled-layer')) return;
     const touch = e.changedTouches[0];
     const dx = touch.clientX - _touchStartX;
     const dy = touch.clientY - _touchStartY;
@@ -18147,13 +18466,8 @@ function _bindWeatherCardEvents(colIdx, wrapper) {
     } else if (absDy > absDx && absDy > minSwipe) {
       // Vertical swipe
       if (dy < 0) {
-        // Swipe up: toggle between compact and full
-        const curMode = _wcStates.get(colIdx) || 'compact';
-        if (blockLockedCardExpand(colIdx, curMode)) return;
-        const nextMode = curMode === 'compact' ? 'full' : 'compact';
-        const targets = getWeatherCardInteractionIndices(colIdx, curMode);
-        setWeatherCardModeForTargets(targets, nextMode, colIdx);
-        highlightPoint(colIdx, false, { centerMap: nextMode === 'compact' });
+        // Swipe up: cycle compact → full → tiled → compact
+        cycleWeatherCardMode(colIdx);
       } else {
         // Swipe down: close
         const targets = getWeatherCardInteractionIndices(colIdx, _wcStates.get(colIdx) || 'compact');
@@ -18176,6 +18490,14 @@ mapManager.onWeatherBadgeClick = (idx, isIntermediate) => {
   if (targetColIdx >= 0) {
     handleWeatherIconInteraction(targetColIdx);
   }
+};
+
+mapManager.onTiledWeatherCardActiveChange = (colIdx) => {
+  highlightPoint(colIdx, false, { centerFullCard: false, centerMap: true, scrollTiledCard: false });
+};
+
+mapManager.onTiledWeatherCardBackdropClick = () => {
+  if (_wcTiledMode) collapseFromTiledMode();
 };
 
 // =========== Elevation Markers ===========
@@ -18317,6 +18639,7 @@ function panMapToCenterFullCard(colIdx) {
   const map = mapManager.map;
 
   const cardEl = document.getElementById(`wc-root-${colIdx}`);
+  if (_wcTiledMode || cardEl?.closest('.weather-card-tiled-layer')) return;
   const { rect, safeLeft, safeRight, safeTop, safeBottom } = _getMapSafeArea();
   const safeCenterX = (safeLeft + safeRight) / 2;
   const safeCenterY = (safeTop + safeBottom) / 2;
@@ -18457,11 +18780,26 @@ function highlightPoint(colIdx, toggle = false, options = {}) {
     const popup = card.closest('.leaflet-popup');
     if (popup) popup.style.zIndex = '1000';
     card.closest('.leaflet-marker-icon')?.classList.add('has-highlighted-weather-card');
+    if (_wcTiledMode && card.closest('#weather-card-tiled-layer')) {
+      mapManager.setTiledWeatherCardActive(colIdx);
+      if (options.scrollTiledCard !== false) {
+        mapManager.scrollTiledWeatherCardIntoView(colIdx, 'smooth');
+      }
+    }
   }
 
   // 6. Map Centering: default highlight taps only pan when there is no open
   // card. Card navigation/collapse can opt in so the newly highlighted marker
   // remains visible after the popup size or target changes.
+  if (_wcTiledMode) {
+    if (waypointCentering && options.centerMap !== false) {
+      panMapToVisibleCenter([pt.lat, pt.lng]);
+    }
+    if (pt.isWaypoint && pt.wpIndex !== undefined) {
+      syncToolsToSelectedWaypoint(pt.wpIndex, !!pt.isReturn);
+    }
+    return;
+  }
   const cardMode = _wcStates.get(colIdx);
   if (waypointCentering && cardMode === 'full' && options.centerFullCard !== false) {
     scheduleWeatherCardCenter(colIdx, { settle: true });

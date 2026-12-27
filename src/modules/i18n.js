@@ -257,6 +257,7 @@ const PHRASES = {
   '建議補給': { en: 'Suggested fueling', ja: '補給目安', ko: '보급 권장량', fr: 'Ravitaillement conseillé', de: 'Empfohlene Verpflegung', es: 'Avituallamiento sugerido', it: 'Rifornimento consigliato' },
   '天氣設置': { en: 'Weather settings', ja: '天気設定', ko: '날씨 설정', fr: 'Réglages météo', de: 'Wetter-Einstellungen', es: 'Ajustes meteorológicos', it: 'Impostazioni meteo' },
   '天氣快取': { en: 'Weather cache', ja: '天気キャッシュ', ko: '날씨 캐시', fr: 'Cache météo', de: 'Wetter-Cache', es: 'Caché meteorológica', it: 'Cache meteo' },
+  '更多指標': { en: 'More metrics', ja: 'その他の指標', ko: '추가 지표', fr: 'Plus de mesures', de: 'Weitere Werte', es: 'Más métricas', it: 'Altri dati' },
   '啟用天氣快取': { en: 'Enable weather cache', ja: '天気キャッシュを有効化', ko: '날씨 캐시 사용', fr: 'Activer le cache météo', de: 'Wetter-Cache aktivieren', es: 'Activar caché meteorológica', it: 'Attiva cache meteo' },
   '優先套用附近已更新的天氣資料，減少重複 API 請求': { en: 'Prefer recently updated nearby weather data to reduce duplicate API requests', ja: '近くの更新済み天気データを優先し、重複APIリクエストを減らします', ko: '가까운 최신 날씨 데이터를 우선 사용하여 중복 API 요청을 줄입니다', fr: 'Utilise d’abord les données météo voisines récentes afin de réduire les appels API en double', de: 'Bevorzugt nahe, kürzlich aktualisierte Wetterdaten und reduziert doppelte API-Anfragen', es: 'Prioriza datos meteorológicos cercanos y recientes para reducir solicitudes API duplicadas', it: 'Preferisce dati meteo vicini aggiornati per ridurre richieste API duplicate' },
   '新航點可套用此距離內的既有天氣資料': { en: 'New waypoints can reuse existing weather data within this distance', ja: '新しいウェイポイントはこの距離内の既存天気データを再利用できます', ko: '새 웨이포인트는 이 거리 안의 기존 날씨 데이터를 재사용할 수 있습니다', fr: 'Les nouveaux waypoints peuvent réutiliser les données météo existantes dans cette distance', de: 'Neue Wegpunkte können vorhandene Wetterdaten innerhalb dieser Entfernung verwenden', es: 'Los nuevos waypoints pueden reutilizar datos meteorológicos dentro de esta distancia', it: 'I nuovi waypoint possono riusare dati meteo entro questa distanza' },
@@ -384,6 +385,9 @@ const PHRASES = {
   '勾選全航點時將自動包含前兩項': { en: 'Selecting all waypoints also includes the first two options', ja: '全ウェイポイントを選ぶと前2項目も含まれます', ko: '모든 웨이포인트를 선택하면 앞의 두 항목도 포함됩니다', fr: 'Tous les waypoints inclut aussi les deux premières options', de: 'Alle Wegpunkte umfasst auch die ersten beiden Optionen', es: 'Todos los waypoints incluye también las dos primeras opciones', it: 'Tutti i waypoint include anche le prime due opzioni' },
   '勾選的天氣卡收縮為最小模式': { en: 'Minimize selected weather cards', ja: '選択した天気カードを最小化', ko: '선택한 날씨 카드 최소화', fr: 'Réduire les cartes météo sélectionnées', de: 'Ausgewählte Wetterkarten minimieren', es: 'Minimizar tarjetas seleccionadas', it: 'Riduci schede meteo selezionate' },
   '勾選的天氣卡切換詳細/精簡': { en: 'Toggle selected cards between full and compact', ja: '選択カードの詳細/簡易を切り替え', ko: '선택한 카드의 상세/간단 전환', fr: 'Basculer les cartes sélectionnées détail/compact', de: 'Ausgewählte Karten Detail/Kompakt umschalten', es: 'Cambiar seleccionadas entre detalle/compacto', it: 'Alterna selezionate tra dettaglio/compatto' },
+  '並排卡片': { en: 'Tile cards', ja: 'カードを並べる', ko: '카드 나란히 보기', fr: 'Disposer les cartes', de: 'Karten nebeneinander', es: 'Mosaico de tarjetas', it: 'Affianca schede' },
+  '取消並排': { en: 'Exit tiled view', ja: '並べ表示を終了', ko: '나란히 보기 닫기', fr: 'Quitter la mosaïque', de: 'Kachelansicht beenden', es: 'Salir del mosaico', it: 'Esci dalla vista affiancata' },
+  '並排天氣卡': { en: 'Tiled weather cards', ja: '並べ表示の天気カード', ko: '나란히 배치된 날씨 카드', fr: 'Cartes météo disposées', de: 'Angeordnete Wetterkarten', es: 'Tarjetas del tiempo en mosaico', it: 'Schede meteo affiancate' },
   '在地圖上顯示主航點的天氣圖示': { en: 'Show weather icons for main waypoints on the map', ja: '地図に主要ウェイポイントの天気アイコンを表示', ko: '지도에 주요 웨이포인트 날씨 아이콘 표시', fr: 'Afficher les icônes météo des waypoints principaux', de: 'Wettersymbole für Hauptwegpunkte auf der Karte anzeigen', es: 'Mostrar iconos del tiempo de waypoints principales', it: 'Mostra icone meteo dei waypoint principali' },
   '在地圖上顯示副航點的天氣圖示': { en: 'Show weather icons for secondary waypoints on the map', ja: '地図に副ウェイポイントの天気アイコンを表示', ko: '지도에 보조 웨이포인트 날씨 아이콘 표시', fr: 'Afficher les icônes météo des waypoints secondaires', de: 'Wettersymbole für Neben-Wegpunkte auf der Karte anzeigen', es: 'Mostrar iconos del tiempo de waypoints secundarios', it: 'Mostra icone meteo dei waypoint secondari' },
   '點擊航點高亮時，地圖自動移動讓該點顯示在中央': { en: 'When highlighting a waypoint, pan the map to center it', ja: 'ウェイポイントをハイライトしたとき地図を中央へ移動', ko: '웨이포인트 강조 시 지도가 해당 지점을 중앙에 맞춤', fr: 'Au surlignage d’un waypoint, recentrer la carte dessus', de: 'Beim Hervorheben eines Wegpunkts Karte darauf zentrieren', es: 'Al resaltar un waypoint, centrarlo en el mapa', it: 'Quando evidenzi un waypoint, centra la mappa' },
@@ -1081,7 +1085,7 @@ function renderInstructionsContent() {
         `<li><span class="instr-badge">←</span> / <span class="instr-badge">→</span>: ${instructionText('左右切換點位')}</li>`,
         `<li><span class="instr-badge">Ctrl+Z</span>: ${instructionText('復原')} / <span class="instr-badge">Ctrl+Shift+Z</span>: ${instructionText('重做')}</li>`,
         `<li><span class="instr-badge">Esc</span>: ${instructionText('關閉搜尋結果或選單')}</li>`,
-      ]),
+      ], 'instr-group-desktop-only'),
     ]),
     instructionRow([
       instructionGroup('📍', 'GPS 游標與定位', [
@@ -1141,8 +1145,8 @@ function instructionRow(groups) {
   return `<div class="instr-row" style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">${groups.join('')}</div>`;
 }
 
-function instructionGroup(icon, title, lines) {
-  return `<div class="instr-group">${instructionTitle(icon, title)}<ul class="instr-list" style="margin: 0; padding-left: 18px; line-height: 1.6;">${lines.join('')}</ul></div>`;
+function instructionGroup(icon, title, lines, extraClass = '') {
+  return `<div class="instr-group${extraClass ? ` ${extraClass}` : ''}">${instructionTitle(icon, title)}<ul class="instr-list" style="margin: 0; padding-left: 18px; line-height: 1.6;">${lines.join('')}</ul></div>`;
 }
 
 function instructionTitle(icon, title) {

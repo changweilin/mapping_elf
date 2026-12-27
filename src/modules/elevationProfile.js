@@ -607,6 +607,16 @@ export class ElevationProfile {
     this.chart.update('none');
   }
 
+  _truncateCanvasText(ctx, text, maxWidth) {
+    const str = String(text || '');
+    if (!str || ctx.measureText(str).width <= maxWidth) return str;
+    let out = str;
+    while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
+      out = out.slice(0, -1);
+    }
+    return `${out}…`;
+  }
+
   _renderChart() {
     this.emptyState.classList.add('hidden');
 
@@ -626,6 +636,19 @@ export class ElevationProfile {
 
     // Plugin: draw waypoint / intermediate markers on the chart
     const self = this;
+    const isCompactViewport = () => (
+      typeof window !== 'undefined' && (window.innerWidth <= 640 || window.innerHeight <= 500)
+    );
+    const isLandscapeCompactViewport = () => (
+      typeof window !== 'undefined' && window.innerHeight <= 500 && window.innerWidth > window.innerHeight
+    );
+    const boxesOverlap = (a, b, pad = 0) => (
+      a.x1 - pad < b.x2 &&
+      a.x2 + pad > b.x1 &&
+      a.y1 - pad < b.y2 &&
+      a.y2 + pad > b.y1
+    );
+
     const markerPlugin = {
       id: 'wpMarkers',
       afterDraw(chart) {
@@ -634,21 +657,23 @@ export class ElevationProfile {
         const { ctx: c, chartArea: { top, bottom, left, right }, scales } = chart;
         const totalM = self.distances[self.distances.length - 1] || 1;
         const markerTheme = self._themeColors();
+        const isCompactChart = isCompactViewport();
+        const isLandscapeChart = isLandscapeCompactViewport();
+        const meta = chart.getDatasetMeta(0);
 
-        markers.forEach((m) => {
-          // Use Chart.js-rendered pixel coordinates so the dot sits exactly
-          // on the elevation curve (avoids category-scale vs distance mismatch).
+        // Pass 1: resolve positions, draw vertical guide lines and curve dots
+        const resolved = [];
+        let lastGuideX = -Infinity;
+        markers.forEach((m, idx) => {
           let xPx, yPx, xFrac;
-          const meta = chart.getDatasetMeta(0);
           const ptMeta = m.dataIdx != null ? meta.data[m.dataIdx] : null;
           xFrac = Math.max(0, Math.min(1, m.cumDistM / totalM));
           if (ptMeta) {
             xPx = ptMeta.x;
             yPx = ptMeta.y;
           } else {
-            // Fallback: distance-fraction positioning
-            const idx = self.distances.findIndex((d) => d >= m.cumDistM);
-            xPx = scales.x.getPixelForValue(idx >= 0 ? idx : self.distances.length - 1);
+            const dIdx = self.distances.findIndex((d) => d >= m.cumDistM);
+            xPx = scales.x.getPixelForValue(dIdx >= 0 ? dIdx : self.distances.length - 1);
             const elev = self.isCollapsed ? 0 : self._interpolateElevAtCumM(m.cumDistM);
             yPx = scales.y.getPixelForValue(elev);
           }
@@ -668,21 +693,22 @@ export class ElevationProfile {
           }
           const baseColor = `rgb(${rgb.r},${rgb.g},${rgb.b})`;
           const lineColor = `rgba(${rgb.r},${rgb.g},${rgb.b},0.5)`;
+          const r = m.isWaypoint ? 5 : 3.5;
 
           c.save();
+          const drawGuide = !isCompactChart || m.isWaypoint || (xPx - lastGuideX >= 14);
+          if (drawGuide) {
+            c.strokeStyle = lineColor;
+            c.lineWidth = 1;
+            c.setLineDash([3, 3]);
+            c.beginPath();
+            c.moveTo(xPx, top);
+            c.lineTo(xPx, bottom);
+            c.stroke();
+            c.setLineDash([]);
+            lastGuideX = xPx;
+          }
 
-          // Vertical dashed line in gradient color
-          c.strokeStyle = lineColor;
-          c.lineWidth = 1;
-          c.setLineDash([3, 3]);
-          c.beginPath();
-          c.moveTo(xPx, top);
-          c.lineTo(xPx, bottom);
-          c.stroke();
-          c.setLineDash([]);
-
-          // Dot on elevation line in gradient color
-          const r = m.isWaypoint ? 5 : 3.5;
           c.fillStyle = baseColor;
           c.beginPath();
           c.arc(xPx, yPx, r, 0, Math.PI * 2);
@@ -690,35 +716,124 @@ export class ElevationProfile {
           c.strokeStyle = markerTheme.dotStroke;
           c.lineWidth = 1.5;
           c.stroke();
+          c.restore();
 
-          // Draw weather icon emoji and label if available
-          if (!self.isCollapsed) {
-            c.textBaseline = 'bottom';
+          resolved.push({ m, idx, xPx, yPx, r });
+        });
 
-            if (m.weatherIcon) {
-              c.textAlign = 'center';
-              c.font = '16px serif';
-              c.fillStyle = markerTheme.labelFill;
-              c.fillText(m.weatherIcon, xPx, yPx - r - 5);
+        if (self.isCollapsed || resolved.length === 0) return;
+
+        // Pass 2: draw weather icons and waypoint labels with collision avoidance
+        const placedIconBoxes = [];
+        const placedLabelBoxes = [];
+
+        // On landscape phones .route-summary-bar is hidden, so #bp-view-toggle
+        // sits over the chart canvas edge. Reserve its footprint if overlapping.
+        const toggleEl = typeof document !== 'undefined' ? document.getElementById('bp-view-toggle') : null;
+        if (toggleEl && chart.canvas) {
+          const tRect = toggleEl.getBoundingClientRect();
+          const cRect = chart.canvas.getBoundingClientRect();
+          if (tRect.width > 0 && tRect.height > 0 && cRect.width > 0 && cRect.height > 0) {
+            const excl = {
+              x1: tRect.left - cRect.left - 2,
+              y1: tRect.top - cRect.top - 2,
+              x2: tRect.right - cRect.left + 2,
+              y2: tRect.bottom - cRect.top + 2,
+            };
+            if (excl.x1 < cRect.width && excl.x2 > 0 && excl.y1 < cRect.height && excl.y2 > 0) {
+              placedIconBoxes.push(excl);
+              placedLabelBoxes.push(excl);
             }
+          }
+        }
 
-            if (m.isWaypoint && m.label) {
-              const labelText = translatePhrase(m.label);
-              const edgeAlign = xPx < left + 28 ? 'left' : xPx > right - 28 ? 'right' : 'center';
-              const textX = edgeAlign === 'left'
-                ? Math.max(left + 2, xPx)
-                : edgeAlign === 'right'
-                  ? Math.min(right - 2, xPx)
-                  : xPx;
+        const isEndpoint = (idx) => idx === 0 || idx === markers.length - 1;
+        const prioritized = [...resolved].sort((a, b) => {
+          const pa = isEndpoint(a.idx) ? 0 : (a.m.isWaypoint ? 1 : 2);
+          const pb = isEndpoint(b.idx) ? 0 : (b.m.isWaypoint ? 1 : 2);
+          return pa - pb || a.idx - b.idx;
+        });
+
+        const iconSize = isCompactChart ? 13 : 16;
+        const labelFont = isCompactChart
+          ? 'bold 9.5px Inter, "Noto Sans TC", sans-serif'
+          : 'bold 10.5px Inter, "Noto Sans TC", sans-serif';
+        const labelMaxW = isLandscapeChart ? 56 : 66;
+
+        prioritized.forEach(({ m, xPx, yPx, r }) => {
+          c.save();
+          c.textBaseline = 'bottom';
+
+          let drewOwnIcon = false;
+          let ownIconBox = null;
+          if (m.weatherIcon) {
+            const iconY = yPx - r - (isCompactChart ? 3 : 5);
+            const iconBox = {
+              x1: xPx - iconSize / 2 - 2,
+              y1: iconY - iconSize,
+              x2: xPx + iconSize / 2 + 2,
+              y2: iconY,
+            };
+            if (!isCompactChart || !placedIconBoxes.some((b) => boxesOverlap(iconBox, b, 1))) {
+              c.textAlign = 'center';
+              c.font = `${iconSize}px serif`;
+              c.fillStyle = markerTheme.labelFill;
+              c.fillText(m.weatherIcon, xPx, iconY);
+              placedIconBoxes.push(iconBox);
+              drewOwnIcon = true;
+              ownIconBox = iconBox;
+            }
+          }
+
+          if (m.isWaypoint && m.label) {
+            c.font = labelFont;
+            const rawLabel = translatePhrase(m.label);
+            const labelText = isCompactChart
+              ? self._truncateCanvasText(c, rawLabel, labelMaxW)
+              : rawLabel;
+            let edgeAlign = xPx < left + 28 ? 'left' : xPx > right - 28 ? 'right' : 'center';
+            let textX = edgeAlign === 'left'
+              ? Math.max(left + 2, xPx)
+              : edgeAlign === 'right'
+                ? Math.min(right - 2, xPx)
+                : xPx;
+            const yOffset = drewOwnIcon ? r + (isCompactChart ? 18 : 22) : r + (isCompactChart ? 4 : 5);
+            let labelY = yPx - yOffset;
+            if (isLandscapeChart && drewOwnIcon && ownIconBox && labelY < 11) {
+              labelY = Math.max(11, ownIconBox.y2 - 1);
+              if (xPx < right - labelMaxW - iconSize) {
+                edgeAlign = 'left';
+                textX = ownIconBox.x2 + 2;
+              } else {
+                edgeAlign = 'right';
+                textX = ownIconBox.x1 - 2;
+              }
+            }
+            const textW = c.measureText(labelText).width;
+            const labelLeft = edgeAlign === 'left'
+              ? textX
+              : edgeAlign === 'right'
+                ? textX - textW
+                : textX - textW / 2;
+            const labelBox = {
+              x1: labelLeft - 3,
+              y1: labelY - 11,
+              x2: labelLeft + textW + 3,
+              y2: labelY + 1,
+            };
+
+            const collidesLabel = isCompactChart && placedLabelBoxes.some((b) => boxesOverlap(labelBox, b, 2));
+            const collidesOtherIcon = isCompactChart
+              && placedIconBoxes.some((b) => b !== ownIconBox && boxesOverlap(labelBox, b, 1));
+            if (!collidesLabel && !collidesOtherIcon) {
               c.textAlign = edgeAlign;
-              c.font = 'bold 10.5px Inter, "Noto Sans TC", sans-serif';
-              const yOffset = m.weatherIcon ? r + 22 : r + 5;
               c.lineJoin = 'round';
               c.strokeStyle = markerTheme.labelHalo;
               c.lineWidth = 3;
-              c.strokeText(labelText, textX, yPx - yOffset);
+              c.strokeText(labelText, textX, labelY);
               c.fillStyle = markerTheme.labelFill;
-              c.fillText(labelText, textX, yPx - yOffset);
+              c.fillText(labelText, textX, labelY);
+              placedLabelBoxes.push(labelBox);
             }
           }
 
@@ -768,6 +883,9 @@ export class ElevationProfile {
       },
     };
 
+    const isCompact = isCompactViewport();
+    const isLandscapeCompact = isLandscapeCompactViewport();
+
     this.chart = new Chart(ctx, {
       type: 'line',
       data: {
@@ -789,7 +907,13 @@ export class ElevationProfile {
         responsive: true,
         maintainAspectRatio: false,
         layout: {
-          padding: this.isCollapsed ? { top: 0, bottom: 0, left: -5, right: -5 } : { top: 45, bottom: 4, left: 20, right: 20 }
+          padding: this.isCollapsed
+            ? { top: 0, bottom: 0, left: -5, right: -5 }
+            : (isLandscapeCompact
+              ? { top: 24, bottom: 2, left: 8, right: 10 }
+              : (isCompact
+                ? { top: 34, bottom: 2, left: 10, right: 12 }
+                : { top: 45, bottom: 4, left: 20, right: 20 }))
         },
         interaction: {
           mode: 'index',
@@ -825,8 +949,8 @@ export class ElevationProfile {
             display: !this.isCollapsed,
             min: this.zoomMin,
             max: this.zoomMax,
-            title: { display: true, text: 'km', color: theme.tickColor, font: { size: 10 } },
-            ticks: { color: theme.tickColor, font: { size: 9 }, maxTicksLimit: 8 },
+            title: { display: !isCompact, text: 'km', color: theme.tickColor, font: { size: 10 } },
+            ticks: { color: theme.tickColor, font: { size: 9 }, maxTicksLimit: isCompact ? 5 : 8 },
             grid: { color: theme.gridColor },
             border: { color: theme.borderColor },
           },
@@ -834,7 +958,7 @@ export class ElevationProfile {
             display: !this.isCollapsed,
             min: this.yZoomMin,
             max: this.yZoomMax,
-            title: { display: true, text: 'm', color: theme.tickColor, font: { size: 10 } },
+            title: { display: !isCompact, text: 'm', color: theme.tickColor, font: { size: 10 } },
             ticks: { color: theme.tickColor, font: { size: 9 }, maxTicksLimit: 5 },
             grid: { color: theme.gridColor },
             border: { color: theme.borderColor },

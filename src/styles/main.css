@@ -856,13 +856,15 @@ html.light-theme .app-busy-overlay .loading-content {
 }
 
 body.route-weather-busy .weather-popup .weather-card,
-body.route-weather-busy .wp-weather-card-slot .weather-card {
+body.route-weather-busy .wp-weather-card-slot .weather-card,
+body.route-weather-busy .weather-card-tiled-layer .weather-card {
   filter: saturate(0.75);
   opacity: 0.72;
 }
 
 body.weather-card-busy .weather-popup .weather-card,
-body.weather-card-busy .wp-weather-card-slot .weather-card {
+body.weather-card-busy .wp-weather-card-slot .weather-card,
+body.weather-card-busy .weather-card-tiled-layer .weather-card {
   filter: saturate(0.75);
   opacity: 0.72;
 }
@@ -2334,9 +2336,11 @@ body.radial-menu-active .map-action-btns,
   align-items: center;
   gap: 28px;
   min-height: 32px;
-  /* Right padding reserves the footprint of #bp-view-toggle, which is absolutely
-     positioned over this same row — without it the chips scroll under the pill. */
-  padding: 2px var(--bp-view-toggle-reserve) 7px 12px;
+  /* Right margin reserves the footprint of #bp-view-toggle, which is absolutely
+     positioned over this same row — padding-right allowed overflowing chips to
+     scroll under the pill. */
+  margin-right: calc(var(--bp-view-toggle-reserve) + 6px);
+  padding: 2px 6px 7px 12px;
   overflow-x: auto;
   /* Never shrink: in elevation mode this is a flex item of .bp-chart-row, and a
      short panel squashed the chips to a clipped sliver — which also made the
@@ -2352,6 +2356,14 @@ body.radial-menu-active .map-action-btns,
   /* Never shrink: the labels are nowrap, so shrinking made them overlap each
      other instead of letting the strip scroll (narrow phones). */
   flex: 0 0 auto;
+}
+
+.rsb-icon {
+  display: none;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  color: var(--text-muted);
 }
 
 .rsb-label {
@@ -2371,15 +2383,48 @@ body.radial-menu-active .map-action-btns,
 
 @media (max-width: 640px) {
   .route-summary-bar {
-    gap: 14px;
-    padding: 1px var(--bp-view-toggle-reserve) 5px 8px;
+    gap: 6px;
+    margin-right: calc(var(--bp-view-toggle-reserve) + 4px);
+    padding: 1px 2px 5px 6px;
     /* Phones: the four chips can exceed the strip. Left-align so 距離 / 預估時間
        stay put and the rest scrolls (centred overflow would clip them). */
     justify-content: flex-start;
   }
 
+  .rsb-chip {
+    align-items: center;
+    gap: 2px;
+  }
+
+  .rsb-icon {
+    display: inline-flex;
+    width: 11px;
+    height: 11px;
+  }
+
+  .rsb-icon--ascent {
+    color: var(--accent-primary, #34d399);
+  }
+
+  .rsb-icon--descent {
+    color: #f87171;
+  }
+
+  .rsb-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .rsb-value {
-    font-size: 12px;
+    font-size: 10.5px;
+    letter-spacing: -0.02em;
   }
 }
 
@@ -2389,6 +2434,10 @@ body.radial-menu-active .map-action-btns,
 @media (max-height: 500px) {
   .route-summary-bar {
     display: none;
+  }
+
+  .bottom-panel:not(.bp-mode-elev):not(.bp-collapsed) .bp-chart-row {
+    min-height: 42px;
   }
 }
 
@@ -2717,7 +2766,8 @@ body.radial-menu-active .map-action-btns,
   z-index: 1;
 }
 
-.wp-weather-card-slot .weather-card {
+.wp-weather-card-slot .weather-card,
+.weather-card-tiled-layer .weather-card {
   pointer-events: auto;
 }
 
@@ -2726,7 +2776,9 @@ body.radial-menu-active .map-action-btns,
 }
 
 .wp-weather-card-slot .weather-card,
-.wp-weather-card-slot .weather-card * {
+.wp-weather-card-slot .weather-card *,
+.weather-card-tiled-layer .weather-card,
+.weather-card-tiled-layer .weather-card * {
   user-select: text;
   -webkit-user-select: text;
   -ms-user-select: text;
@@ -2737,7 +2789,11 @@ body.radial-menu-active .map-action-btns,
 .wp-weather-card-slot .weather-card button,
 .wp-weather-card-slot .weather-card select,
 .wp-weather-card-slot .weather-card input,
-.wp-weather-card-slot .weather-card a {
+.wp-weather-card-slot .weather-card a,
+.weather-card-tiled-layer .weather-card button,
+.weather-card-tiled-layer .weather-card select,
+.weather-card-tiled-layer .weather-card input,
+.weather-card-tiled-layer .weather-card a {
   user-select: none;
   -webkit-user-select: none;
   -ms-user-select: none;
@@ -3230,6 +3286,46 @@ html.light-theme .waypoint-trash-zone.is-table-drag .waypoint-drop-cancel.is-hov
 
 .marker-external-label[data-label]::before {
   content: attr(data-label);
+}
+
+/* Mobile collision-avoidance states toggled by MapManager._updateMobileMarkerDeclutter */
+.leaflet-marker-icon.is-declutter-label .marker-external-label {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.leaflet-marker-icon.is-declutter-badge .wp-weather-badge:not(.is-card-open):not(.is-card-closing) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) {
+  .marker-external-label {
+    display: block;
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10px;
+    line-height: 1.25;
+    padding: 2px 5px;
+    margin-top: 2px;
+  }
+
+  .custom-waypoint-icon.is-selected .marker-external-label {
+    max-width: 180px;
+  }
+
+  .intermediate-point-icon .marker-external-label {
+    font-size: 9.5px;
+    padding: 1px 4px;
+    max-width: 84px;
+  }
+
+  .intermediate-point-inner {
+    transform: scale(0.78);
+  }
 }
 
 /* ======== Side Panel ======== */
@@ -4119,10 +4215,14 @@ body.route-list-dragging {
 }
 
 .pace-note-title {
-  margin-bottom: 5px;
+  margin-bottom: 0;
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 700;
+}
+
+.pace-formula-note[open] > .pace-note-title {
+  margin-bottom: 6px;
 }
 
 .pace-formula-note p {
@@ -4847,6 +4947,15 @@ body.route-list-dragging {
   gap: 8px;
 }
 
+.feature-panel .weather-cache-settings {
+  padding: 0 0 4px;
+}
+
+.feature-panel .weather-cache-settings-grid {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
 .weather-cache-toggle,
 .weather-cache-field {
   min-width: 0;
@@ -4927,7 +5036,11 @@ body.route-list-dragging {
 
 .feature-panel .catchment-settings-group,
 .feature-panel .weather-cache-settings {
-  padding: 0;
+  padding: 8px 0 0;
+}
+
+.weather-cache-settings[open] > .weather-cache-settings-grid {
+  margin-top: 8px;
 }
 
 .feature-panel .weather-quick-actions,
@@ -5927,18 +6040,18 @@ body.route-weather-progress-busy .notifications {
   /* 側邊欄展開時覆蓋浮動按鈕（side-panel z-index: 950） */
   .map-action-btns {
     z-index: 490;
-    gap: 8px;
+    gap: 6px;
   }
 
   .map-action-btn {
-    width: 44px;
-    height: 44px;
-    border-radius: 12px;
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
   }
 
   .map-action-btn svg {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
   }
 
   .leaflet-control-zoom a {
@@ -6065,6 +6178,36 @@ body.route-weather-progress-busy .notifications {
   .stat-card {
     padding: 10px;
   }
+
+  .weather-cache-settings-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .weather-cache-note {
+    display: none;
+  }
+
+  .star-center-row .star-icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .shape-panel .measure-hint,
+  .star-panel .measure-hint {
+    display: none;
+  }
+
+  .shape-canvas {
+    max-width: 176px;
+    max-height: 176px;
+    margin: 0 auto;
+    display: block;
+  }
+
+  .catchment-feature-note {
+    display: none;
+  }
 }
 
 /* Mobile Landscape specifically */
@@ -6106,6 +6249,11 @@ body.route-weather-progress-busy .notifications {
     max-height: 100vh;
   }
 
+  .bottom-panel:not(.bp-collapsed) {
+    padding-left: 52px;
+    box-sizing: border-box;
+  }
+
   .map-action-btns {
     bottom: calc(var(--safe-bottom) + 10px);
     gap: 6px;
@@ -6126,6 +6274,17 @@ body.route-weather-progress-busy .notifications {
   .map-action-btns::-webkit-scrollbar {
     display: none;
   }
+
+  .shape-canvas {
+    max-width: 132px;
+    max-height: 132px;
+  }
+
+  .weather-cache-note,
+  .catchment-feature-note,
+  .star-panel .measure-hint {
+    display: none;
+  }
 }
 
 /* ======== Phone progress strip ========
@@ -6139,6 +6298,44 @@ body.route-weather-progress-busy .notifications {
    body.route-weather-progress-busy class main.js already toggles for every
    task, so the shift lasts exactly as long as the readout. The query is a comma
    list (OR) because a phone in landscape is wider than 768px. */
+@media (max-width: 480px), (max-height: 500px) and (orientation: landscape) {
+  #route-toggle-header,
+  #waypoint-settings-toggle-header {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  #route-toggle-header h3,
+  #waypoint-settings-toggle-header h3 {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  #route-toggle-header .chevron-icon,
+  #waypoint-settings-toggle-header .chevron-icon {
+    order: 2;
+    flex-shrink: 0;
+  }
+
+  #route-toggle-header .section-actions,
+  #waypoint-settings-toggle-header .section-actions {
+    order: 3;
+    flex: 0 0 100%;
+    margin-left: 0;
+    margin-right: 0;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .route-mode-selector .mode-label {
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 2px;
+    font-size: 11px;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 480px) {
   .layer-switcher .layer-btn svg {
     display: none;
@@ -6199,11 +6396,15 @@ body.route-weather-progress-busy .notifications {
   }
 
   body.route-weather-progress-busy .notifications {
-    top: calc(var(--toolbar-height) + var(--safe-top) + 56px);
+    top: calc(var(--toolbar-height) + var(--safe-top) + 64px);
   }
 
   body.route-weather-progress-busy .map-offline-badge {
     top: calc(var(--toolbar-height) + env(safe-area-inset-top, 0px) + 56px);
+  }
+
+  body.route-weather-progress-busy .side-panel {
+    top: calc(var(--toolbar-height) + var(--safe-top) + 46px);
   }
 }
 
@@ -8138,7 +8339,8 @@ body.modal-open {
 
 /* Card container */
 .weather-popup .weather-card,
-.wp-weather-card-slot .weather-card {
+.wp-weather-card-slot .weather-card,
+.weather-card-tiled-layer .weather-card {
   position: relative;
   width: 240px;
   background: var(--bg-glass);
@@ -8166,7 +8368,8 @@ body.modal-open {
 
 /* Top accent stripe — uses pseudo so border-radius stays uniform on all sides */
 .weather-popup .weather-card::before,
-.wp-weather-card-slot .weather-card::before {
+.wp-weather-card-slot .weather-card::before,
+.weather-card-tiled-layer .weather-card::before {
   content: '';
   position: absolute;
   top: 0;
@@ -8181,7 +8384,8 @@ body.modal-open {
 }
 
 .weather-popup .weather-card.full,
-.wp-weather-card-slot .weather-card.full {
+.wp-weather-card-slot .weather-card.full,
+.weather-card-tiled-layer .weather-card.full {
   width: min(280px, calc(100vw - var(--panel-width) - 80px));
   /* max() floor: a tall bottom panel drives the subtraction negative, which used
      to squash the card to nothing. It paints above the panel (z:1000), so a
@@ -8190,7 +8394,45 @@ body.modal-open {
   overflow-y: auto;
 }
 
-@media (max-width: 768px) {
+.wc-extra-details {
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+
+.wc-extra-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+  padding: 2px 0;
+  user-select: none;
+}
+
+.wc-extra-summary::-webkit-details-marker {
+  display: none;
+}
+
+.wc-extra-summary::after {
+  content: '▸';
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform var(--transition-fast);
+}
+
+.wc-extra-details[open] > .wc-extra-summary::after {
+  transform: rotate(90deg);
+}
+
+.wc-extra-details .wc-extra-grid {
+  margin-top: 4px;
+}
+
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) {
   .weather-popup .weather-card.full,
   .wp-weather-card-slot .weather-card.full {
     width: min(280px, calc(100vw - 48px));
@@ -8206,16 +8448,64 @@ body.modal-open {
     bottom: auto;
     transform: translateX(-50%);
     width: auto;
-    z-index: 1000;
+    z-index: 615;
     pointer-events: none;
   }
 
   .mobile-weather-card-layer .weather-card.full {
     width: min(300px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--toolbar-height) - env(safe-area-inset-top, 0px) - 24px);
+    max-height: calc(100dvh - var(--toolbar-height) - env(safe-area-inset-top, 0px) - 24px);
     background: var(--bg-glass-hover);
     animation: weatherCardIn 0.18s ease both;
     transform-origin: top center;
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-body {
+    padding: 6px 10px 8px;
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-weather-main {
+    padding: 4px 0 6px;
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-time-grid {
+    margin-top: 6px;
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-now-row {
+    margin-top: 4px;
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-windy-btn {
+    margin-top: 6px;
+    padding: 5px 0;
+  }
+
+  body.route-weather-progress-busy .mobile-weather-card-layer {
+    top: calc(var(--toolbar-height) + env(safe-area-inset-top, 0px) + 56px);
+  }
+
+  body.route-weather-progress-busy .mobile-weather-card-layer .weather-card.full {
+    max-height: calc(100dvh - var(--toolbar-height) - env(safe-area-inset-top, 0px) - 70px);
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .mobile-weather-card-layer .weather-card.full {
+    width: min(360px, calc(100vw - 116px));
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-weather-main {
+    padding: 2px 0 4px;
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-now-row {
+    margin-top: 3px;
+  }
+
+  .mobile-weather-card-layer .weather-card.full .wc-now-btn {
+    padding: 3px 6px;
+    font-size: 11px;
   }
 }
 
@@ -8238,11 +8528,246 @@ body.modal-open {
 }
 
 .weather-popup .weather-card.is-highlighted,
-.wp-weather-card-slot .weather-card.is-highlighted {
+.wp-weather-card-slot .weather-card.is-highlighted,
+.weather-card-tiled-layer .weather-card.is-highlighted {
   z-index: 1000 !important;
   border-color: var(--accent-primary);
   box-shadow: var(--shadow-lg), 0 0 15px rgba(110, 231, 183, 0.4);
   transform: scale(1.02);
+}
+
+/* Tiled Weather Card Layer (2D Grid on Desktop/Tablet, Horizontal Carousel on Mobile) */
+.weather-card-tiled-layer {
+  display: none;
+  position: fixed;
+  top: calc(var(--toolbar-height) + var(--safe-top));
+  left: 0;
+  right: 0;
+  bottom: var(--bottom-panel-offset);
+  z-index: 615;
+  background: rgba(10, 12, 18, 0.34);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+html.light-theme .weather-card-tiled-layer {
+  background: rgba(241, 245, 249, 0.48);
+}
+
+.weather-card-tiled-layer.is-open {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 769px) {
+  body:has(#side-panel.open) .weather-card-tiled-layer {
+    right: var(--panel-width);
+  }
+}
+
+.wc-tiled-track {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+  align-content: start;
+  align-items: start;
+  overscroll-behavior: contain;
+}
+
+.wc-tiled-item {
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.weather-card-tiled-layer .weather-card.full {
+  width: 100%;
+  max-width: 340px;
+  max-height: none;
+  overflow-y: visible;
+  touch-action: pan-x pan-y;
+  animation: weatherCardIn 0.18s ease both;
+  transform-origin: center top;
+}
+
+.weather-card-tiled-layer .weather-card:hover {
+  z-index: 1001;
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(255, 255, 255, 0.3),
+    0 0 14px var(--wc-accent, rgba(255, 255, 255, 0.2));
+}
+
+.weather-card-tiled-layer .weather-card.is-highlighted {
+  transform: none;
+}
+
+.wc-tiled-pager {
+  display: none;
+}
+
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
+  .weather-card-tiled-layer {
+    top: calc(var(--toolbar-height) + var(--safe-top));
+    bottom: 0;
+    padding-top: 10px;
+    max-height: none;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    pointer-events: auto;
+    align-items: center;
+  }
+
+  body.route-weather-progress-busy .weather-card-tiled-layer {
+    top: calc(var(--toolbar-height) + var(--safe-top) + 46px);
+    max-height: none;
+  }
+
+  .weather-card-tiled-layer .wc-tiled-track {
+    width: 100%;
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 0;
+    padding: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    pointer-events: auto;
+    touch-action: pan-x pan-y;
+  }
+
+  .weather-card-tiled-layer .wc-tiled-track::-webkit-scrollbar {
+    display: none;
+  }
+
+  .weather-card-tiled-layer .wc-tiled-item {
+    flex: 0 0 100%;
+    width: 100%;
+    scroll-snap-align: center;
+    scroll-snap-stop: always;
+    padding: 0 12px;
+    box-sizing: border-box;
+    align-items: flex-start;
+  }
+
+  .weather-card-tiled-layer .weather-card.full {
+    width: min(300px, calc(100vw - 24px));
+    max-width: none;
+    max-height: calc(100dvh - var(--toolbar-height) - var(--safe-top) - 54px);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    background: var(--bg-glass-hover);
+    touch-action: pan-x pan-y;
+  }
+
+  body.route-weather-progress-busy .weather-card-tiled-layer .weather-card.full {
+    max-height: calc(100dvh - var(--toolbar-height) - var(--safe-top) - 102px);
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-body {
+    padding: 6px 10px 8px;
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-weather-main {
+    padding: 4px 0 6px;
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-time-grid {
+    margin-top: 6px;
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-now-row {
+    margin-top: 4px;
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-windy-btn {
+    margin-top: 6px;
+    padding: 5px 0;
+  }
+
+  .wc-tiled-pager {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--bg-glass);
+    border: 1px solid var(--border-hover);
+    box-shadow: var(--shadow-sm);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    pointer-events: auto;
+    flex-shrink: 0;
+  }
+
+  .wc-tiled-pager.is-hidden {
+    display: none;
+  }
+
+  .wc-tiled-dot {
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.28);
+    cursor: pointer;
+    transition: transform var(--transition-fast), background-color var(--transition-fast);
+  }
+
+  html.light-theme .wc-tiled-dot {
+    background: rgba(15, 23, 42, 0.25);
+  }
+
+  .wc-tiled-dot.is-active {
+    background: var(--accent-primary);
+    transform: scale(1.25);
+  }
+
+  .wc-tiled-count {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    line-height: 1;
+    margin-left: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .weather-card-tiled-layer .weather-card.full {
+    width: min(360px, calc(100vw - 116px));
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-weather-main {
+    padding: 2px 0 4px;
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-now-row {
+    margin-top: 3px;
+  }
+
+  .weather-card-tiled-layer .weather-card.full .wc-now-btn {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
 }
 
 .weather-card.compact {
@@ -8392,6 +8917,52 @@ body.modal-open {
   border-left: 1px solid var(--wc-accent-soft, var(--border));
 }
 
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) {
+  .weather-card.compact {
+    width: auto;
+    min-width: 0;
+    max-width: 118px;
+  }
+
+  .weather-card.compact .wc-body {
+    padding: 2px 3px 2px 2px;
+  }
+
+  .weather-card.compact .wc-compact {
+    gap: 3px;
+  }
+
+  .weather-card.compact .wc-compact-icon,
+  .weather-card.compact .wc-compact-weather-icon {
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    font-size: 14px;
+  }
+
+  .weather-card.compact .wc-compact-data {
+    height: 24px;
+    padding: 0 6px 0 1px;
+  }
+
+  .weather-card.compact .wc-compact-value {
+    font-size: 10.5px;
+  }
+
+  .weather-card.compact .wc-compact-value + .wc-compact-value {
+    padding-left: 5px;
+  }
+
+  .weather-card.compact .wc-compact-value-set {
+    gap: 5px;
+  }
+
+  .weather-card.compact .wc-compact-value[data-metric="precipitation"],
+  .weather-card.compact .wc-compact-value[data-metric="windSpeed"] {
+    display: none;
+  }
+}
+
 @keyframes weatherCardCompactMarquee {
   from {
     transform: translateX(0);
@@ -8464,7 +9035,8 @@ body.modal-open {
   .weather-popup .weather-card,
   .weather-popup.is-closing .weather-card,
   .wp-weather-card-slot .weather-card,
-  .wp-weather-badge.is-card-closing .weather-card {
+  .wp-weather-badge.is-card-closing .weather-card,
+  .weather-card-tiled-layer .weather-card {
     animation-duration: 0.01ms;
   }
 
@@ -8530,6 +9102,12 @@ body.modal-open {
 .wc-btn:disabled {
   opacity: 0.3;
   cursor: not-allowed;
+}
+
+.wc-btn.q-tile.is-active {
+  background: var(--accent-gradient-subtle);
+  color: var(--accent-primary);
+  box-shadow: inset 0 0 0 1px var(--accent-primary);
 }
 
 /* Body */
@@ -9916,10 +10494,25 @@ html.light-theme .tv-live-hud {
   background: rgba(255,255,255,0.9);
 }
 
-@media (max-width: 640px) {
-  .tv-info-panel { width: 190px; }
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
+  .tv-info-panel {
+    top: 52px;
+    left: 8px;
+    width: 180px;
+  }
+  .tv-layer-controls {
+    top: 52px;
+    right: 8px;
+    gap: 4px;
+    max-height: calc(100% - 64px);
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .tv-layer-controls::-webkit-scrollbar {
+    display: none;
+  }
   .tv-layer-btn span { display: none; }
-  .tv-layer-btn { padding: 8px; }
+  .tv-layer-btn { padding: 6px; }
   /* Keep the brand compact and drop the subtitle so the action cluster fits. */
   .terrain-viewer-toolbar { padding: 0 10px; }
   .terrain-viewer-toolbar .tv-title-sub { display: none; }
@@ -10028,7 +10621,7 @@ html.light-theme .tv-live-hud {
 html.light-theme .tv-live-hud { background: rgba(255,255,255,0.85); }
 html.light-theme .tv-hud-fatigue-bar { background: rgba(0,0,0,0.1); }
 
-@media (max-width: 640px) {
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
   .tv-live-hud { width: 200px; left: 8px; bottom: 8px; }
   .tv-hud-body { padding: 0 10px 8px; }
   .tv-hud-clock { font-size: 17px; }
@@ -10375,7 +10968,7 @@ html.light-theme .terrain-player-bar .tp-slider::-webkit-slider-thumb {
    with no way to reach the clipped right-hand controls. Collapsing speed into
    one toggle (above) already frees most of that space; tighten the remaining
    paddings/gaps/min-widths too so everything fits at once. */
-@media (max-width: 640px) {
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
   .terrain-player-bar { gap: 6px; padding: 8px 10px; }
   .terrain-player-bar .tp-btn { width: 32px; height: 32px; }
   .terrain-player-bar #tp-play { width: 40px; height: 40px; }
@@ -11336,6 +11929,10 @@ html.light-theme .terrain-player-bar .tp-slider::-webkit-slider-thumb {
     font-size: 12px;
     padding: 0 8px;
   }
+
+  .wt-ctrl-collapse {
+    top: 126px;
+  }
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
@@ -11346,6 +11943,10 @@ html.light-theme .terrain-player-bar .tp-slider::-webkit-slider-thumb {
   .bottom-panel.bp-mode-elev .bp-chart-row .elevation-chart-container {
     flex-basis: 80px;
     min-height: 60px;
+  }
+
+  .tv-info-body {
+    max-height: calc(100dvh - 160px);
   }
 }
 
@@ -11455,7 +12056,9 @@ html.left-handed .bp-view-toggle {
 }
 
 html.left-handed .route-summary-bar {
-  padding: 2px 12px 7px var(--bp-view-toggle-reserve);
+  margin-left: calc(var(--bp-view-toggle-reserve) + 6px);
+  margin-right: 0;
+  padding: 2px 12px 7px 6px;
 }
 
 /* Waypoint drop / trash zones swap sides to match map vs side panel */
@@ -11492,10 +12095,95 @@ html.left-handed .tv-live-hud {
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
   html.left-handed .route-summary-bar {
-    padding: 1px 8px 5px var(--bp-view-toggle-reserve);
+    margin-left: calc(var(--bp-view-toggle-reserve) + 4px);
+    margin-right: 0;
+    padding: 1px 8px 5px 6px;
     justify-content: flex-end;
+  }
+
+  html.left-handed .tv-info-panel {
+    left: auto;
+    right: 8px;
+  }
+
+  html.left-handed .tv-live-hud {
+    left: auto;
+    right: 8px;
+  }
+
+  .instr-group-desktop-only {
+    display: none;
+  }
+
+  .instructions-modal-box .instructions-content {
+    padding: 8px 6px !important;
+  }
+
+  .instructions-modal-box .instr-row {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+    margin-bottom: 12px !important;
+  }
+
+  .export-format-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .export-option-card {
+    padding: 8px;
+  }
+
+  .export-option-card small {
+    display: none;
+  }
+
+  .export-section-label {
+    margin: 10px 0 6px;
+  }
+
+  .export-preset-grid {
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .export-preset {
+    min-height: 34px;
+    padding: 6px 8px;
+  }
+
+  .export-plan-summary {
+    padding: 7px 9px;
+    margin-bottom: 8px;
+    font-size: 11px;
+  }
+
+  .export-name-entry {
+    margin-top: 10px !important;
+  }
+
+  .pace-formula-note {
+    font-size: 11px;
+    padding: 8px 10px;
+    line-height: 1.4;
+  }
+}
+
+@media (max-width: 420px) {
+  .pace-top-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .waypoint-header-actions .interval-mode-controls {
+    gap: 4px;
+  }
+
+  .waypoint-header-actions .segment-interval-input {
+    width: 38px;
   }
 }
 
@@ -11523,5 +12211,10 @@ html.left-handed .tv-live-hud {
 
   html.left-handed .side-panel.open {
     transform: translateX(0);
+  }
+
+  html.left-handed .bottom-panel:not(.bp-collapsed) {
+    padding-left: 0;
+    padding-right: 52px;
   }
 }

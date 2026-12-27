@@ -229,6 +229,11 @@ export class MapManager {
     this._pendingAllWaypointIconUpdate = false;
     this._weatherPopups = new Map(); // Inline marker weather cards (colIdx -> { marker, badge, slot })
     this._weatherPopupCloseTimers = new Map();
+    this._weatherCardTiledMode = false;
+    this._tiledScrollTimer = 0;
+    this._tiledActiveColIdx = null;
+    this.onTiledWeatherCardActiveChange = null;
+    this.onTiledWeatherCardBackdropClick = null;
     this._clickTimeout = null; // Global debunking for map/track clicks to avoid dual triggering with dblclick
     this._lastDblclickAt = 0;  // Timestamp of the last dblclick/double-tap, to suppress the trailing single click
     this._waypointClickTimeout = null; // Delay waypoint click selection so dblclick can cancel it first
@@ -242,6 +247,7 @@ export class MapManager {
     this.onMapCursorAction = null; // callback(action, lat, lng)
     this.onGpsFix = null; // callback(lat, lng)
     this._mapZoomingTimer = null;
+    this._declutterRaf = null;
 
     // Selection/Highlight state tracking
     this.highlightedWpIndex = -1;
@@ -283,7 +289,15 @@ export class MapManager {
       this._mapZoomingTimer = setTimeout(() => {
         this._mapZoomingTimer = null;
         this._setMapZooming(false);
+        this._scheduleMobileMarkerDeclutter();
       }, 120);
+      this._scheduleMobileMarkerDeclutter();
+    });
+    this.map.on('moveend resize', () => {
+      this._scheduleMobileMarkerDeclutter();
+    });
+    window.addEventListener('resize', () => {
+      this._scheduleMobileMarkerDeclutter();
     });
 
     this.map.on('click', (e) => {
@@ -375,6 +389,179 @@ export class MapManager {
     });
   }
 
+  _isMobileViewport() {
+    return !!window.matchMedia?.('(max-width: 768px), (max-height: 500px) and (orientation: landscape)')?.matches;
+  }
+
+  _estimateLabelWidthPx(text, maxWidth) {
+    const str = String(text || '');
+    if (!str) return 0;
+    let width = 12; // horizontal padding + border
+    for (let i = 0; i < str.length; i++) {
+      width += str.charCodeAt(i) > 0x2E7F ? 10.5 : 6.2;
+      if (width >= maxWidth) return maxWidth;
+    }
+    return Math.min(maxWidth, Math.ceil(width));
+  }
+
+  _rectsIntersect(a, b, pad = 0) {
+    return (
+      a.x1 - pad < b.x2 &&
+      a.x2 + pad > b.x1 &&
+      a.y1 - pad < b.y2 &&
+      a.y2 + pad > b.y1
+    );
+  }
+
+  _scheduleMobileMarkerDeclutter() {
+    if (this._declutterRaf !== null) return;
+    this._declutterRaf = requestAnimationFrame(() => {
+      this._declutterRaf = null;
+      this._updateMobileMarkerDeclutter();
+    });
+  }
+
+  _updateMobileMarkerDeclutter() {
+    if (!this.map || this.isWaypointDragging()) return;
+    const allMarkers = [
+      ...this.waypointMarkers,
+      ...this.returnWaypointMarkers,
+      ...this.intermediateMarkers,
+    ];
+    if (!this._isMobileViewport()) {
+      allMarkers.forEach((m) => {
+        const el = m.getElement?.();
+        if (el) el.classList.remove('is-declutter-label', 'is-declutter-badge');
+      });
+      return;
+    }
+
+    const mapContainer = this.map.getContainer?.();
+    const hideWpWeather = !!mapContainer?.classList.contains('hide-wp-weather');
+    const hideImWeather = !!mapContainer?.classList.contains('hide-im-weather');
+
+    const candidates = [];
+    const pushCandidate = (marker, kind, order, wpIndex) => {
+      const el = marker?.getElement?.();
+      if (!el) return;
+      const latlng = marker.getLatLng?.();
+      if (!latlng) return;
+      const pt = this.map.latLngToContainerPoint(latlng);
+      const isSelected = el.classList.contains('is-selected');
+      const hasOpenCard = el.classList.contains('has-weather-card');
+      candidates.push({
+        marker,
+        el,
+        kind,
+        order,
+        wpIndex,
+        px: pt.x,
+        py: pt.y,
+        isSelected,
+        hasOpenCard,
+        labelText: marker._labelText || '',
+        hasBadge: !!el.querySelector('.wp-weather-badge'),
+      });
+    };
+
+    const totalWps = this.waypoints.length;
+    this.waypointMarkers.forEach((m, i) => pushCandidate(m, 'main', i, i));
+    this.returnWaypointMarkers.forEach((m, i) => pushCandidate(m, 'return', i, m._wpIndex));
+    this.intermediateMarkers.forEach((m, i) => pushCandidate(m, 'intermediate', i, -1));
+
+    // Hide the underneath partner of stacked outbound/return pairs so paired
+    // markers never double-paint labels or weather badges.
+    const activeCandidates = [];
+    for (const c of candidates) {
+      if ((c.kind === 'main' || c.kind === 'return') && Number.isInteger(c.wpIndex) && this._hasReturnWaypointPair(c.wpIndex)) {
+        const outboundOnTop = this.waypointLayerSwapped[c.wpIndex] ?? true;
+        const isOnTop = c.kind === 'main' ? outboundOnTop : !outboundOnTop;
+        const pairHasSelected = candidates.some((other) => other.wpIndex === c.wpIndex && other.isSelected && other.kind !== c.kind);
+        if (!c.isSelected && !c.hasOpenCard && (!isOnTop || pairHasSelected)) {
+          c.el.classList.add('is-declutter-label', 'is-declutter-badge');
+          continue;
+        }
+      }
+      activeCandidates.push(c);
+    }
+
+    const priorityOf = (c) => {
+      if (c.isSelected || c.hasOpenCard) return 0;
+      if (c.kind === 'main' && (c.wpIndex === 0 || (totalWps > 1 && c.wpIndex === totalWps - 1))) return 1;
+      if (c.kind === 'main') return 2;
+      if (c.kind === 'return') return 2.5;
+      return 3;
+    };
+
+    activeCandidates.sort((a, b) => priorityOf(a) - priorityOf(b) || a.order - b.order);
+
+    const placedLabelBoxes = [];
+    const placedBadgeBoxes = [];
+    const placedPinBoxes = [];
+    const placedLabelCenters = [];
+
+    for (const c of activeCandidates) {
+      const alwaysShow = c.isSelected || c.hasOpenCard;
+      const isMainOrReturn = c.kind === 'main' || c.kind === 'return';
+      const badgeVisibleByToggle = isMainOrReturn ? !hideWpWeather : !hideImWeather;
+      const badgeBox = isMainOrReturn
+        ? { x1: c.px - 15, y1: c.py - 60, x2: c.px + 15, y2: c.py - 30 }
+        : { x1: c.px - 15, y1: c.py - 40, x2: c.px + 15, y2: c.py - 10 };
+
+      // Badge decision
+      if (c.hasBadge && badgeVisibleByToggle) {
+        if (alwaysShow) {
+          c.el.classList.remove('is-declutter-badge');
+          placedBadgeBoxes.push(badgeBox);
+        } else {
+          const collidesBadge = placedBadgeBoxes.some((b) => this._rectsIntersect(badgeBox, b, 2));
+          if (collidesBadge) {
+            c.el.classList.add('is-declutter-badge');
+          } else {
+            c.el.classList.remove('is-declutter-badge');
+            placedBadgeBoxes.push(badgeBox);
+          }
+        }
+      } else {
+        c.el.classList.remove('is-declutter-badge');
+      }
+
+      // Label decision
+      if (!c.labelText) {
+        c.el.classList.remove('is-declutter-label');
+      } else {
+        const maxW = isMainOrReturn ? (c.isSelected ? 180 : 112) : 84;
+        const w = this._estimateLabelWidthPx(c.labelText, maxW);
+        const labelBox = isMainOrReturn
+          ? { x1: c.px - w / 2 - 3, y1: c.py + 2, x2: c.px + w / 2 + 3, y2: c.py + 22 }
+          : { x1: c.px - w / 2 - 4, y1: c.py + 8, x2: c.px + w / 2 + 4, y2: c.py + 26 };
+
+        if (alwaysShow) {
+          c.el.classList.remove('is-declutter-label');
+          placedLabelBoxes.push(labelBox);
+          placedLabelCenters.push({ x: c.px, y: c.py });
+        } else {
+          const collidesLabel = placedLabelBoxes.some((b) => this._rectsIntersect(labelBox, b, 2));
+          const collidesPin = placedPinBoxes.some((b) => this._rectsIntersect(labelBox, b, 1));
+          const collidesBadge = placedBadgeBoxes.some((b) => this._rectsIntersect(labelBox, b, 1));
+          const tooCloseForIntermediate = c.kind === 'intermediate'
+            && placedLabelCenters.some((pt) => Math.hypot(c.px - pt.x, c.py - pt.y) < 48);
+          if (collidesLabel || collidesPin || collidesBadge || tooCloseForIntermediate) {
+            c.el.classList.add('is-declutter-label');
+          } else {
+            c.el.classList.remove('is-declutter-label');
+            placedLabelBoxes.push(labelBox);
+            placedLabelCenters.push({ x: c.px, y: c.py });
+          }
+        }
+      }
+
+      if (isMainOrReturn) {
+        placedPinBoxes.push({ x1: c.px - 14, y1: c.py - 42, x2: c.px + 14, y2: c.py });
+      }
+    }
+  }
+
   _setMapZooming(isZooming) {
     const el = this.map?.getContainer?.();
     if (!el) return;
@@ -440,6 +627,7 @@ export class MapManager {
   _flushWaypointInteractionUpdates() {
     if (!this.isWaypointInteracting()) {
       this._flushDeferredWaypointIconUpdates();
+      this._scheduleMobileMarkerDeclutter();
       this.onWaypointDragEnd?.();
     }
   }
@@ -456,10 +644,13 @@ export class MapManager {
     const marker = this.waypointMarkers[index];
     if (!marker) return;
     marker._wpIndex = index;
+    const labelText = this.waypointLabels[index];
+    marker._labelText = labelText ? `${index + 1}. ${labelText}` : '';
     marker.setIcon(this._createIcon(index));
     this._applyColorToMarker(marker, index);
     marker._bindWaypointDomFallback?.();
     this._restoreWaypointHighlightDom();
+    this._scheduleMobileMarkerDeclutter();
   }
 
   _flushDeferredWaypointIconUpdates() {
@@ -2466,6 +2657,7 @@ export class MapManager {
       marker._addOrder = this.intermediateMarkers.length;
       marker._cumDistM = pt.cumDistM;
       marker._isReturn = pt.isReturn;
+      marker._labelText = pt.label || '';
       marker._legId = this._legIdAtCumDist(pt.cumDistM);
       const bindIntermediateWeatherBadgeClick = () => {
         this._bindWeatherBadgeClick(marker, () => {
@@ -2552,6 +2744,7 @@ export class MapManager {
       this.intermediateMarkers.push(marker);
     });
     this._syncWeatherBadgeOpenStates();
+    this._scheduleMobileMarkerDeclutter();
   }
 
   clearIntermediateMarkers() {
@@ -2611,6 +2804,7 @@ export class MapManager {
         : (Number.isFinite(pt._cum) ? pt._cum : undefined);
       marker._colIdx = pt.colIdx;
       marker._wpIndex = pt.wpIndex;
+      marker._labelText = pt.label || '';
       if (cumDistM !== undefined) marker._cumDistM = cumDistM;
       marker._isReturn = true;
       const legId = this._legIdAtCumDist(cumDistM);
@@ -3096,6 +3290,7 @@ export class MapManager {
     });
     this._restoreWaypointHighlightDom();
     this._syncWeatherBadgeOpenStates();
+    this._scheduleMobileMarkerDeclutter();
   }
 
   clearReturnWaypoints() {
@@ -3183,19 +3378,50 @@ export class MapManager {
     // padding calculations use the correct canvas size.
     this.map.invalidateSize({ animate: false });
 
-    // Account for the side panel (right) and bottom weather panel overlaying the map
-    const panelEl = document.querySelector('.side-panel.open');
-    const rightPad = panelEl ? panelEl.offsetWidth + 50 : 50;
     // Bottom panel overlays the map on mobile (map-container bottom: 0), but on
     // desktop the map container is already clipped above it — avoid double-counting.
     const mapContainer = document.querySelector('.map-container');
     const mapBottomOffset = mapContainer ? parseInt(getComputedStyle(mapContainer).bottom) || 0 : 0;
     const bottomPanelEl = document.getElementById('bottom-panel');
-    const bottomPad = (mapBottomOffset === 0 && bottomPanelEl) ? bottomPanelEl.offsetHeight + 50 : 50;
-    const fitOpts = {
-      paddingTopLeft: [50, 50],
-      paddingBottomRight: [rightPad, bottomPad],
-    };
+
+    let fitOpts;
+    if (this._isMobileViewport()) {
+      const isLeftHanded = document.documentElement.classList.contains('left-handed');
+      const isLandscape = window.innerHeight <= 500;
+      let leftPad = isLeftHanded ? 22 : 58;
+      let rightPad = isLeftHanded ? 58 : 22;
+      let topPad = isLandscape ? 26 : 48;
+      let bottomPad = (mapBottomOffset === 0 && bottomPanelEl)
+        ? bottomPanelEl.offsetHeight + (isLandscape ? 16 : 30)
+        : 26;
+
+      const mapSize = this.map.getSize();
+      const maxPadX = Math.max(0, mapSize.x - 80);
+      const maxPadY = Math.max(0, mapSize.y - 80);
+      if (leftPad + rightPad > maxPadX && leftPad + rightPad > 0) {
+        const scaleX = maxPadX / (leftPad + rightPad);
+        leftPad = Math.floor(leftPad * scaleX);
+        rightPad = Math.floor(rightPad * scaleX);
+      }
+      if (topPad + bottomPad > maxPadY && topPad + bottomPad > 0) {
+        const scaleY = maxPadY / (topPad + bottomPad);
+        topPad = Math.floor(topPad * scaleY);
+        bottomPad = Math.floor(bottomPad * scaleY);
+      }
+      fitOpts = {
+        paddingTopLeft: [leftPad, topPad],
+        paddingBottomRight: [rightPad, bottomPad],
+      };
+    } else {
+      // Account for the side panel (right) and bottom weather panel overlaying the map
+      const panelEl = document.querySelector('.side-panel.open');
+      const rightPad = panelEl ? panelEl.offsetWidth + 50 : 50;
+      const bottomPad = (mapBottomOffset === 0 && bottomPanelEl) ? bottomPanelEl.offsetHeight + 50 : 50;
+      fitOpts = {
+        paddingTopLeft: [50, 50],
+        paddingBottomRight: [rightPad, bottomPad],
+      };
+    }
 
     const allPl = [...this.routePolylines, ...this.gradientPolylines];
     if (allPl.length > 0) {
@@ -3300,8 +3526,210 @@ export class MapManager {
   }
 
   _shouldUseMobileWeatherCardLayer(htmlContent = '') {
-    return window.matchMedia?.('(max-width: 768px)').matches
+    return this._isMobileViewport()
       && /\bweather-card\b[^>]*\bfull\b/.test(htmlContent);
+  }
+
+  _shouldUseTiledWeatherCardLayer(htmlContent = '') {
+    return this._weatherCardTiledMode && /\bweather-card\b[^>]*\bfull\b/.test(htmlContent);
+  }
+
+  _tiledWeatherCardLayer() {
+    let layer = document.getElementById('weather-card-tiled-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'weather-card-tiled-layer';
+      layer.className = 'weather-card-tiled-layer';
+      layer.setAttribute('aria-label', '並排天氣卡');
+      layer.innerHTML = '<div class="wc-tiled-track"></div><div class="wc-tiled-pager" aria-live="polite"></div>';
+      document.body.appendChild(layer);
+
+      L.DomEvent.disableClickPropagation(layer);
+      L.DomEvent.disableScrollPropagation(layer);
+
+      const track = layer.querySelector('.wc-tiled-track');
+      const pager = layer.querySelector('.wc-tiled-pager');
+
+      const syncActiveFromScroll = () => {
+        if (!track || track.scrollWidth <= track.clientWidth + 4) return;
+        const items = Array.from(track.querySelectorAll('.wc-tiled-item'));
+        if (items.length === 0) return;
+        const center = track.scrollLeft + track.clientWidth / 2;
+        let bestItem = items[0];
+        let bestDist = Infinity;
+        for (const item of items) {
+          const itemCenter = item.offsetLeft + item.offsetWidth / 2;
+          const dist = Math.abs(itemCenter - center);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestItem = item;
+          }
+        }
+        const nextColIdx = Number(bestItem.dataset.colIdx);
+        if (!Number.isInteger(nextColIdx)) return;
+        const changed = this._tiledActiveColIdx !== nextColIdx;
+        this._tiledActiveColIdx = nextColIdx;
+        this._updateTiledPager();
+        if (changed) this.onTiledWeatherCardActiveChange?.(nextColIdx);
+      };
+
+      track?.addEventListener('scroll', () => {
+        if (!track || track.scrollWidth <= track.clientWidth + 4) return;
+        clearTimeout(this._tiledScrollTimer);
+        this._tiledScrollTimer = setTimeout(syncActiveFromScroll, 90);
+      }, { passive: true });
+      track?.addEventListener('scrollend', () => {
+        clearTimeout(this._tiledScrollTimer);
+        syncActiveFromScroll();
+      }, { passive: true });
+
+      pager?.addEventListener('click', (e) => {
+        const dot = e.target.closest('.wc-tiled-dot[data-col-idx]');
+        if (!dot) return;
+        e.stopPropagation();
+        const colIdx = Number(dot.dataset.colIdx);
+        if (!Number.isInteger(colIdx)) return;
+        this.scrollTiledWeatherCardIntoView(colIdx, 'smooth');
+        this.onTiledWeatherCardActiveChange?.(colIdx);
+      });
+
+      let downX = 0;
+      let downY = 0;
+      let pointerMoved = false;
+      layer.addEventListener('pointerdown', (e) => {
+        downX = e.clientX;
+        downY = e.clientY;
+        pointerMoved = false;
+      }, { passive: true });
+      layer.addEventListener('pointermove', (e) => {
+        if (Math.hypot(e.clientX - downX, e.clientY - downY) > 8) {
+          pointerMoved = true;
+        }
+      }, { passive: true });
+      layer.addEventListener('click', (e) => {
+        if (pointerMoved) {
+          pointerMoved = false;
+          return;
+        }
+        if (e.target.closest('.weather-card, .wc-tiled-pager')) return;
+        if (e.target === track) {
+          const rect = track.getBoundingClientRect();
+          if (e.clientX >= rect.left + track.clientWidth || e.clientY >= rect.top + track.clientHeight) return;
+        }
+        e.stopPropagation();
+        this.onTiledWeatherCardBackdropClick?.();
+      });
+    }
+    return layer;
+  }
+
+  _tiledWeatherCardSlotForCol(colIdx) {
+    const layer = this._tiledWeatherCardLayer();
+    const track = layer.querySelector('.wc-tiled-track');
+    if (!track) return null;
+    let slot = track.querySelector(`.wc-tiled-item[data-col-idx="${colIdx}"]`);
+    if (!slot) {
+      slot = document.createElement('div');
+      slot.className = 'wc-tiled-item';
+      slot.dataset.colIdx = String(colIdx);
+      const existingItems = Array.from(track.querySelectorAll('.wc-tiled-item'));
+      const insertBefore = existingItems.find((el) => Number(el.dataset.colIdx) > colIdx);
+      if (insertBefore) track.insertBefore(slot, insertBefore);
+      else track.appendChild(slot);
+    }
+    return slot;
+  }
+
+  _syncTiledWeatherCardLayerVisibility() {
+    const layer = document.getElementById('weather-card-tiled-layer');
+    if (!layer) return;
+    const count = layer.querySelectorAll('.wc-tiled-track .wc-tiled-item').length;
+    layer.classList.toggle('is-open', this._weatherCardTiledMode && count > 0);
+    this._updateTiledPager();
+  }
+
+  _updateTiledPager() {
+    const layer = document.getElementById('weather-card-tiled-layer');
+    if (!layer) return;
+    const track = layer.querySelector('.wc-tiled-track');
+    const pager = layer.querySelector('.wc-tiled-pager');
+    if (!track || !pager) return;
+    const items = Array.from(track.querySelectorAll('.wc-tiled-item'));
+    if (items.length <= 1) {
+      pager.innerHTML = '';
+      pager.classList.add('is-hidden');
+      return;
+    }
+    pager.classList.remove('is-hidden');
+
+    let activePos = -1;
+    if (this._tiledActiveColIdx !== null) {
+      activePos = items.findIndex((el) => Number(el.dataset.colIdx) === this._tiledActiveColIdx);
+    }
+    if (activePos < 0) {
+      const highlighted = track.querySelector('.weather-card.is-highlighted');
+      if (highlighted) {
+        const hiCol = Number(highlighted.dataset.colIdx);
+        activePos = items.findIndex((el) => Number(el.dataset.colIdx) === hiCol);
+      }
+    }
+    if (activePos < 0) activePos = 0;
+
+    let html = '';
+    if (items.length <= 8) {
+      html += items.map((el, i) => {
+        const cIdx = Number(el.dataset.colIdx);
+        const isActive = i === activePos;
+        return `<button type="button" class="wc-tiled-dot${isActive ? ' is-active' : ''}" data-col-idx="${cIdx}" aria-label="${i + 1} / ${items.length}"></button>`;
+      }).join('');
+    }
+    html += `<span class="wc-tiled-count">${activePos + 1} / ${items.length}</span>`;
+    pager.innerHTML = html;
+  }
+
+  setWeatherCardTiledMode(enabled) {
+    this._weatherCardTiledMode = !!enabled;
+    if (!this._weatherCardTiledMode) {
+      clearTimeout(this._tiledScrollTimer);
+      this._tiledActiveColIdx = null;
+      const layer = document.getElementById('weather-card-tiled-layer');
+      if (layer) {
+        const track = layer.querySelector('.wc-tiled-track');
+        if (track) track.innerHTML = '';
+        layer.classList.remove('is-open');
+        this._updateTiledPager();
+      }
+    }
+  }
+
+  setTiledWeatherCardActive(colIdx) {
+    this._tiledActiveColIdx = colIdx;
+    this._updateTiledPager();
+  }
+
+  scrollTiledWeatherCardIntoView(colIdx, behavior = 'smooth') {
+    const layer = document.getElementById('weather-card-tiled-layer');
+    if (!layer) return;
+    const track = layer.querySelector('.wc-tiled-track');
+    const item = track?.querySelector(`.wc-tiled-item[data-col-idx="${colIdx}"]`);
+    if (!track || !item) return;
+    this._tiledActiveColIdx = colIdx;
+    this._updateTiledPager();
+    if (track.scrollWidth > track.clientWidth + 4) {
+      const left = item.offsetLeft - (track.clientWidth - item.offsetWidth) / 2;
+      track.scrollTo({ left: Math.max(0, left), behavior });
+    } else {
+      item.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior });
+    }
+  }
+
+  getTiledWeatherCardIndices() {
+    const layer = document.getElementById('weather-card-tiled-layer');
+    if (!layer) return [];
+    return Array.from(layer.querySelectorAll('.wc-tiled-track .wc-tiled-item'))
+      .map((el) => Number(el.dataset.colIdx))
+      .filter((n) => Number.isInteger(n))
+      .sort((a, b) => a - b);
   }
 
   _isWeatherCardDomTarget(target) {
@@ -3335,23 +3763,29 @@ export class MapManager {
       Number.isInteger(entry.waypointIndex) ? entry.waypointIndex : -1,
       !!entry.isReturn
     ) || entry.marker;
-    if (!targetMarker) return false;
+    const useTiledLayer = this._shouldUseTiledWeatherCardLayer(entry.htmlContent);
+    const useMobileLayer = !useTiledLayer && this._shouldUseMobileWeatherCardLayer(entry.htmlContent);
+    if (!targetMarker && !useTiledLayer) return false;
 
-    const badge = this._weatherBadgeForMarker(targetMarker);
-    const useMobileLayer = this._shouldUseMobileWeatherCardLayer(entry.htmlContent);
-    const slot = useMobileLayer ? this._mobileWeatherCardLayer() : this._weatherCardSlotForBadge(badge);
-    if (!badge || !slot) return false;
+    const badge = targetMarker ? this._weatherBadgeForMarker(targetMarker) : null;
+    const slot = useTiledLayer
+      ? this._tiledWeatherCardSlotForCol(colIdx)
+      : (useMobileLayer ? this._mobileWeatherCardLayer() : this._weatherCardSlotForBadge(badge));
+    if ((!badge && !useTiledLayer) || !slot) return false;
 
     const needsRender = !slot.querySelector('.weather-card');
     if (needsRender && !entry.htmlContent) return false;
     entry.marker = targetMarker;
     entry.badge = badge;
-    if (entry.slot && entry.slot !== slot) entry.slot.innerHTML = '';
+    if (entry.slot && entry.slot !== slot) {
+      if (entry.slot.classList?.contains('wc-tiled-item')) entry.slot.remove();
+      else entry.slot.innerHTML = '';
+    }
     entry.slot = slot;
 
-    badge.classList.remove('is-card-closing');
-    badge.classList.add('is-card-open');
-    targetMarker.getElement?.()?.classList.add('has-weather-card');
+    badge?.classList.remove('is-card-closing');
+    badge?.classList.add('is-card-open');
+    targetMarker?.getElement?.()?.classList.add('has-weather-card');
 
     if (needsRender && entry.htmlContent) {
       slot.innerHTML = entry.htmlContent;
@@ -3365,6 +3799,7 @@ export class MapManager {
       L.DomEvent.disableScrollPropagation(card);
       if (needsRender && entry.onReady) entry.onReady(slot);
     }
+    if (useTiledLayer) this._syncTiledWeatherCardLayerVisibility();
     return true;
   }
 
@@ -3411,6 +3846,7 @@ export class MapManager {
     }
     this.waypointMarkers.forEach((marker, i) => this._refreshWaypointIcon(i));
     this._syncWeatherBadgeOpenStates();
+    this._scheduleMobileMarkerDeclutter();
   }
 
   /** Apply the stored gradient color to a marker's DOM element. */
@@ -4499,6 +4935,7 @@ export class MapManager {
       }
       m.setZIndexOffset(WAYPOINT_Z_SELECTED);
     }
+    this._scheduleMobileMarkerDeclutter();
   }
 
   /** Highlight a return-leg waypoint marker by wpIndex. */
@@ -4519,6 +4956,7 @@ export class MapManager {
       }
       m.setZIndexOffset(WAYPOINT_Z_SELECTED);
     }
+    this._scheduleMobileMarkerDeclutter();
   }
 
   /** Remove all waypoint selection highlights (outbound + return). */
@@ -4526,6 +4964,7 @@ export class MapManager {
     this.highlightedWpIndex = -1;
     this.highlightedIsReturn = false;
     this._resetWaypointMarkerZ();
+    this._scheduleMobileMarkerDeclutter();
   }
 
   /**
@@ -4539,11 +4978,14 @@ export class MapManager {
    */
   openWeatherPopup(colIdx, htmlContent, onReady, isIntermediate = false, waypointIndex = -1, isReturn = false) {
     const targetMarker = this._findWeatherTargetMarker(colIdx, isIntermediate, waypointIndex, isReturn);
-    if (!targetMarker) return;
-    const badge = this._weatherBadgeForMarker(targetMarker);
-    const useMobileLayer = this._shouldUseMobileWeatherCardLayer(htmlContent);
-    const slot = useMobileLayer ? this._mobileWeatherCardLayer() : this._weatherCardSlotForBadge(badge);
-    if (!badge || !slot) return;
+    const useTiledLayer = this._shouldUseTiledWeatherCardLayer(htmlContent);
+    const useMobileLayer = !useTiledLayer && this._shouldUseMobileWeatherCardLayer(htmlContent);
+    if (!targetMarker && !useTiledLayer) return;
+    const badge = targetMarker ? this._weatherBadgeForMarker(targetMarker) : null;
+    const slot = useTiledLayer
+      ? this._tiledWeatherCardSlotForCol(colIdx)
+      : (useMobileLayer ? this._mobileWeatherCardLayer() : this._weatherCardSlotForBadge(badge));
+    if ((!badge && !useTiledLayer) || !slot) return;
 
     const existing = this._weatherPopups.get(colIdx);
     if (existing && (existing.badge !== badge || existing.slot !== slot)) {
@@ -4556,9 +4998,9 @@ export class MapManager {
       this._weatherPopupCloseTimers.delete(colIdx);
     }
 
-    badge.classList.remove('is-card-closing');
-    badge.classList.add('is-card-open');
-    targetMarker.getElement?.()?.classList.add('has-weather-card');
+    badge?.classList.remove('is-card-closing');
+    badge?.classList.add('is-card-open');
+    targetMarker?.getElement?.()?.classList.add('has-weather-card');
     slot.innerHTML = htmlContent;
 
     L.DomEvent.disableClickPropagation(slot);
@@ -4581,6 +5023,8 @@ export class MapManager {
       isReturn,
     };
     this._weatherPopups.set(colIdx, entry);
+    if (useTiledLayer) this._syncTiledWeatherCardLayerVisibility();
+    this._scheduleMobileMarkerDeclutter();
 
     // Call onReady callback so event handlers can be bound
     if (onReady) onReady(slot);
@@ -4602,8 +5046,16 @@ export class MapManager {
     ) || entry.marker;
     currentMarker?.getElement?.()?.classList.remove('has-weather-card');
     this._weatherBadgeForMarker(currentMarker)?.classList.remove('is-card-open', 'is-card-closing');
-    if (entry.slot) entry.slot.innerHTML = '';
+    if (entry.slot) {
+      if (entry.slot.classList?.contains('wc-tiled-item')) {
+        entry.slot.remove();
+        this._syncTiledWeatherCardLayerVisibility();
+      } else {
+        entry.slot.innerHTML = '';
+      }
+    }
     this._weatherPopups.delete(colIdx);
+    this._scheduleMobileMarkerDeclutter();
   }
 
   /**
@@ -4618,7 +5070,8 @@ export class MapManager {
       if (entry) {
         const card = entry.slot?.querySelector('.weather-card');
         const isMobileLayerCard = entry.slot?.classList.contains('mobile-weather-card-layer');
-        if (!animate || isMobileLayerCard || !entry.badge || !card) {
+        const isTiledLayerCard = entry.slot?.classList.contains('wc-tiled-item');
+        if (!animate || isMobileLayerCard || isTiledLayerCard || !entry.badge || !card) {
           this._closeInlineWeatherCardNow(colIdx, entry);
           return;
         }
@@ -4638,6 +5091,7 @@ export class MapManager {
     } else {
       this._weatherPopups.forEach((entry, idx) => this._closeInlineWeatherCardNow(idx, entry));
       this._weatherPopups.clear();
+      this._syncTiledWeatherCardLayerVisibility();
     }
   }
 
