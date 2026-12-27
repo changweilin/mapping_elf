@@ -7,6 +7,25 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { haversineDistance, cumulativeDistances } from './utils.js';
 import { WeatherFx3D } from './weatherFx3D.js';
+import {
+  valueNoise2D as tsValueNoise2D,
+  fbm2D as tsFbm2D,
+  ridgedFbm2D as tsRidgedFbm2D,
+  computeHydroGeomorphFields,
+  computeSatelliteStats,
+  classifySatellitePixel,
+  sculptTerrainReliefData,
+  synthesizeSurfaceBuffers,
+} from './terrainSurface.js';
+import {
+  EXTENDED_LANDMARK_META,
+  buildExtendedPointModel,
+  createBuildingFacadeTextures,
+  buildLinearBoardwalkOrSteps,
+  buildPowerLinePylons,
+  buildProceduralAreaScatter,
+} from './terrainOsmObjects.js';
+import { createClashStyleKit, polishClashLandmark } from './terrainStyleKit.js';
 
 const ELEVATION_API = 'https://api.open-meteo.com/v1/elevation';
 // Overpass mirrors tried in order — the main instance is frequently rate-limited
@@ -106,6 +125,9 @@ export class TerrainViewer {
     // them independently of 圖資 — visible only when BOTH 圖資 and 特效 are on.
     this.landmarkGroup = null;
     this._windTurbineRotors = [];
+    this._animatedDioramaProps = [];
+    this._dioramaTime = 0;
+    this._styleKit = null;
 
     // --- Clickable 3D markers (billboard signboards) ---
     this._onMarkerClick = null;
@@ -131,11 +153,18 @@ export class TerrainViewer {
     this._landCoverField = null;
     this._subBiomeField = null;
     this._waterDistField = null;
-    // Per-vertex geomorphology fields (FIELD_SIZE²): slope, aspect, curvature, AO.
+    // Per-vertex geomorphology fields (FIELD_SIZE²): slope, aspect, curvature, AO,
+    // hydrological flow accumulation, TWI, talus aprons, and OSM masks.
     this._slopeField = null;
     this._aspectField = null;
     this._curvatureField = null;
     this._aoField = null;
+    this._flowAccumField = null;
+    this._twiField = null;
+    this._talusField = null;
+    this._flatMaskField = null;
+    this._cliffMaskField = null;
+    this._waterBasinField = null;
     this._fieldMinV = 0;
     this._fieldMaxV = 1;
     this._terrainInfo = null;
@@ -173,6 +202,11 @@ export class TerrainViewer {
     this._speed = 1;
     this._progress = 0;
     this._animFrameId = null;
+    this._animTimerId = null;
+    this._rafScheduledAt = 0;
+    this._rafDirect = false;
+    this._slowStreak = 0;
+    this._slowGpuProbe = 0;
     this._onProgressChange = null;
     this._onPlayStateChange = null;
     this._onInfo = null;
@@ -216,6 +250,7 @@ export class TerrainViewer {
     this._effectsEnabled = true;     // decorative landmark models (peaks/trees/towers/…)
     this._sun = null;
     this._sunTarget = null;
+    this._objRim = null;
     this._moon = null;
     this._ambient = null;
     this._hemi = null;
@@ -282,6 +317,7 @@ export class TerrainViewer {
     this._satCanvasKey = null;
     this._satImageData = null;
     this._surfaceMap = null;
+    this._surfaceNormalMap = null;
     this._surfaceBumpMap = null;
     this._surfaceRoughMap = null;
     this._onSatelliteError = null;
@@ -303,22 +339,48 @@ export class TerrainViewer {
       // Only start the render loop if one isn't already running, so re-showing
       // an already-open viewer (e.g. the toolbar "更新" rebuild) doesn't spawn a
       // second requestAnimationFrame loop and double the render/playback rate.
-      if (this._animFrameId == null) this._animate();
+      if (this._animFrameId == null && this._animTimerId == null) this._animate();
     } catch (err) {
       console.error('TerrainViewer init failed:', err);
     }
   }
 
-  hide() {
-    this.container.classList.add('hidden');
-    if (this._animFrameId) {
+  _stopAnimLoop() {
+    if (this._animFrameId != null) {
       cancelAnimationFrame(this._animFrameId);
       this._animFrameId = null;
     }
+    if (this._animTimerId != null) {
+      clearTimeout(this._animTimerId);
+      this._animTimerId = null;
+    }
+    this._rafDirect = false;
+    this._rafScheduledAt = 0;
+  }
+
+  _wakeAnimLoop() {
+    if (this._animTimerId != null) {
+      clearTimeout(this._animTimerId);
+      this._animTimerId = null;
+      if (this.container && !this.container.classList.contains('hidden') && !this._contextLost && this._animFrameId == null) {
+        this._rafDirect = false;
+        this._rafScheduledAt = performance.now();
+        this._animFrameId = requestAnimationFrame(() => this._animate());
+      }
+    }
+  }
+
+  hide() {
+    this.container.classList.add('hidden');
+    this._stopAnimLoop();
   }
 
   destroy() {
     this.hide();
+    if (this._styleKit) {
+      this._styleKit.dispose();
+      this._styleKit = null;
+    }
     if (this.renderer) {
       this.renderer.dispose();
       this.renderer = null;
@@ -326,6 +388,11 @@ export class TerrainViewer {
     this.scene = null;
     this.camera = null;
     this.controls = null;
+  }
+
+  _ensureStyleKit() {
+    if (!this._styleKit) this._styleKit = createClashStyleKit();
+    return this._styleKit;
   }
 
   onClose(cb) {
@@ -577,8 +644,14 @@ export class TerrainViewer {
   // Landmarks need BOTH layers on: 圖資 gates them as map-derived content, 特效
   // additionally lets the user declutter these decorative models independently
   // of the weather layer/animation.
+  _markShadowsDirty() {
+    if (this.renderer?.shadowMap) this.renderer.shadowMap.needsUpdate = true;
+    this._wakeAnimLoop();
+  }
+
   _applyLandmarkVisibility() {
     if (this.landmarkGroup) this.landmarkGroup.visible = this._featuresVisible && this._effectsEnabled;
+    this._markShadowsDirty();
   }
 
   // Contour precision: 'high' (dense bands) | 'low' (sparse bands) | 'none'.
@@ -1374,11 +1447,16 @@ export class TerrainViewer {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, logarithmicDepthBuffer: true });
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.container.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.addEventListener('change', () => this._wakeAnimLoop());
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI / 2.1;
@@ -1406,17 +1484,14 @@ export class TerrainViewer {
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this._contextLost = true;
-      if (this._animFrameId) {
-        cancelAnimationFrame(this._animFrameId);
-        this._animFrameId = null;
-      }
+      this._stopAnimLoop();
     }, false);
     canvas.addEventListener('webglcontextrestored', () => {
       this._contextLost = false;
       // Re-upload GPU resources by rebuilding from the cached source data, then
       // resume the render loop if the viewer is still open.
       try { if (this._buildCtx) this._rebuildScene(); } catch (err) { console.warn('context restore rebuild failed:', err); }
-      if (!this.container.classList.contains('hidden') && this._animFrameId == null) this._animate();
+      if (!this.container.classList.contains('hidden') && this._animFrameId == null && this._animTimerId == null) this._animate();
     }, false);
     this._contextHandlersBound = true;
   }
@@ -1475,20 +1550,24 @@ export class TerrainViewer {
   // ---------- Environment: day/night lighting + weather ----------
 
   _setupEnvironment() {
-    this._ambient = new THREE.AmbientLight(0xffffff, 0.5);
+    this._ambient = new THREE.AmbientLight(0xffffff, 0.48);
     this.scene.add(this._ambient);
 
-    this._hemi = new THREE.HemisphereLight(0x87ceeb, 0x3a2a1a, 0.4);
+    // Warm earth ground bounce keeps chunky overhanging roof undersides legible.
+    this._hemi = new THREE.HemisphereLight(0x8fd4ff, 0x5c4632, 0.55);
     this.scene.add(this._hemi);
 
-    this._sun = new THREE.DirectionalLight(0xffeedd, 1.2);
+    this._sun = new THREE.DirectionalLight(0xfff1d8, 1.38);
     this._sun.castShadow = true;
-    const d = 50000;
-    this._sun.shadow.camera.left = -d;
-    this._sun.shadow.camera.right = d;
-    this._sun.shadow.camera.top = d;
-    this._sun.shadow.camera.bottom = -d;
-    this._sun.shadow.camera.far = 400000;
+    const sd = Math.max(1500, (this._worldSpan || 2000) * 0.95);
+    this._sun.shadow.camera.left = -sd;
+    this._sun.shadow.camera.right = sd;
+    this._sun.shadow.camera.top = sd;
+    this._sun.shadow.camera.bottom = -sd;
+    this._sun.shadow.camera.far = Math.max(120000, sd * 80);
+    this._sun.shadow.bias = -0.0004;
+    this._sun.shadow.normalBias = 0.04;
+    // Fitted frustum keeps 1024² crisp on landmarks while avoiding 4× mobile/SwiftShader shadow cost.
     this._sun.shadow.mapSize.width = 1024;
     this._sun.shadow.mapSize.height = 1024;
     this._sun.shadow.camera.updateProjectionMatrix();
@@ -1497,6 +1576,11 @@ export class TerrainViewer {
     this._sunTarget = new THREE.Object3D();
     this.scene.add(this._sunTarget);
     this._sun.target = this._sunTarget;
+
+    // Cool sky rim light on layer 0 for Clash Royale warm-key vs cool-rim contrast.
+    this._objRim = new THREE.DirectionalLight(0x8ec5ff, 0.42);
+    this._objRim.position.copy(new THREE.Vector3(-0.62, 0.52, -0.58).normalize().multiplyScalar(80000));
+    this.scene.add(this._objRim);
 
     // A soft cool fill that doubles as moonlight at night.
     this._moon = new THREE.DirectionalLight(0xaaccff, 0.0);
@@ -1657,6 +1741,7 @@ export class TerrainViewer {
       if (this._rain) this._rain.visible = false;
       if (this._snow) this._snow.visible = false;
       this._currentWeatherCat = 'clear';
+      this._markShadowsDirty();
       return;
     }
 
@@ -1687,6 +1772,10 @@ export class TerrainViewer {
       this._moon.intensity = preset.moonI;
       this._moon.position.copy(target).add(new THREE.Vector3(-sun.dir.x, Math.max(0.4, -sun.dir.y), -sun.dir.z).multiplyScalar(sunDist));
     }
+    if (this._objRim) {
+      this._objRim.intensity = Math.max(0.14, (0.34 + Math.max(0, Math.min(1, sun.elevationDeg / 40)) * 0.16) * wx.amb);
+      this._objRim.position.copy(target).add(new THREE.Vector3(-sun.dir.x, 0.52, -sun.dir.z).normalize().multiplyScalar(sunDist));
+    }
 
     const sky = preset.sky.clone().lerp(new THREE.Color(wx.tint), wx.tintAmt);
     this.scene.background = sky;
@@ -1707,6 +1796,7 @@ export class TerrainViewer {
       this._rain.material.opacity = cat === 'thunder' ? 0.5 : (cat === 'drizzle' ? 0.28 : 0.42);
     }
     if (this._snow) this._snow.visible = wantSnow;
+    this._markShadowsDirty();
   }
 
   // Per-category multipliers: how much weather dims light, tints the sky and
@@ -2105,51 +2195,17 @@ export class TerrainViewer {
   }
 
   static _valueNoise2D(x, y) {
-    const ix = Math.floor(x);
-    const iy = Math.floor(y);
-    const fx = x - ix;
-    const fy = y - iy;
-    const ux = fx * fx * (3 - 2 * fx);
-    const uy = fy * fy * (3 - 2 * fy);
-    const a = TerrainViewer._hash2D(ix, iy);
-    const b = TerrainViewer._hash2D(ix + 1, iy);
-    const c = TerrainViewer._hash2D(ix, iy + 1);
-    const d = TerrainViewer._hash2D(ix + 1, iy + 1);
-    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    return tsValueNoise2D(x, y);
   }
 
   static _fbm2D(x, y, octaves = 3) {
-    let val = 0;
-    let amp = 0.5;
-    let freq = 1;
-    let norm = 0;
-    for (let o = 0; o < octaves; o++) {
-      val += amp * TerrainViewer._valueNoise2D(x * freq, y * freq);
-      norm += amp;
-      freq *= 2.07;
-      amp *= 0.5;
-    }
-    return norm > 0 ? val / norm : 0.5;
+    return tsFbm2D(x, y, octaves);
   }
 
   // Ridged multifractal noise (0..1, sharp crests at 1) for craggy mountain spurs,
   // gully incisions and bedrock strata.
   static _ridgedFbm2D(x, y, octaves = 3) {
-    let val = 0;
-    let amp = 0.5;
-    let freq = 1;
-    let weight = 1;
-    let norm = 0;
-    for (let o = 0; o < octaves; o++) {
-      let r = 1 - Math.abs(TerrainViewer._valueNoise2D(x * freq, y * freq) * 2 - 1);
-      r = r * r * weight;
-      weight = Math.max(0.15, Math.min(1, r * 1.6));
-      val += r * amp;
-      norm += amp;
-      freq *= 2.13;
-      amp *= 0.5;
-    }
-    return norm > 0 ? val / norm : 0.5;
+    return tsRidgedFbm2D(x, y, octaves);
   }
 
   // Open vegetation / meadow (草地／一般綠地) tint keyed on ABSOLUTE elevation (m).
@@ -2287,6 +2343,9 @@ export class TerrainViewer {
     const ao = Number.isFinite(opts?.ao) ? opts.ao : 1;
     const waterProx = Number.isFinite(opts?.waterProx) ? opts.waterProx : 0;
     const satVeg = Number.isFinite(opts?.satVeg) ? opts.satVeg : null;
+    const twiVal = Number.isFinite(opts?.twi) ? opts.twi : 0;
+    const flowVal = Number.isFinite(opts?.flowAccum) ? opts.flowAccum : 0;
+    const talusVal = Number.isFinite(opts?.talus) ? opts.talus : 0;
 
     if (family === 'urban' || sub === 'urban') {
       const u = TerrainViewer._urbanRampColor(elevM);
@@ -2340,11 +2399,11 @@ export class TerrainViewer {
     const riparian = TerrainViewer._riparianRampColor(elevM);
     const s = Number.isFinite(slope) ? slope : 0;
 
-    // Topographic moisture index: concave gullies (curv < 0), shaded NE slopes, and
-    // stream corridors hold more moisture and support denser, darker canopy.
+    // Topographic moisture index: concave gullies (curv < 0), shaded NE slopes,
+    // stream corridors, and D8 drainage accumulation hold more moisture.
     const neAspect = Math.cos(aspect - Math.PI * 0.25); // +1 facing NE, -1 facing SW
     const moisture = Math.max(0, Math.min(1,
-      0.35 + (-curv) * 0.45 + neAspect * 0.12 + waterProx * 0.55 - Math.max(0, s - 0.5) * 0.25
+      0.32 + (-curv) * 0.42 + neAspect * 0.12 + waterProx * 0.55 + twiVal * 0.24 + flowVal * 0.18 - Math.max(0, s - 0.5) * 0.25
     ));
 
     let base;
@@ -2362,6 +2421,12 @@ export class TerrainViewer {
       base = TerrainViewer._orchardRampColor(elevM);
     } else if (sub === 'farm') {
       base = TerrainViewer._farmRampColor(elevM);
+    } else if (sub === 'cemetery') {
+      base = [
+        veg[0] * 0.86 + 0.06,
+        veg[1] * 0.90 + 0.05,
+        veg[2] * 0.84 + 0.06,
+      ];
     } else if (sub === 'grass') {
       base = [
         veg[0] * 1.04,
@@ -2390,10 +2455,11 @@ export class TerrainViewer {
       base[2] += (riparian[2] - base[2]) * rw;
     }
 
-    // Steep slopes & sharp convex ridges expose stratified bedrock / scree.
+    // Steep slopes, sharp convex ridges & colluvial talus fans expose bedrock / scree.
     const rock = TerrainViewer._rockRampColor(elevM);
     const ridgeExposure = Math.max(0, curv) * 0.28;
     let rockAmt = Math.max(0, Math.min(1, (s + ridgeExposure - 0.58) / 0.92));
+    rockAmt = Math.max(rockAmt, talusVal * 0.52);
     if (sub === 'forest') rockAmt *= 0.25;
     else if (sub === 'orchard' || sub === 'farm') rockAmt *= 0.18;
     else if (family === 'green' || sub === 'grass' || sub === 'scrub') rockAmt *= 0.38;
@@ -2424,17 +2490,20 @@ export class TerrainViewer {
   // expected by 3MF export while `sub` drives high-detail surface synthesis.
   static _landCoverFamily(cls) {
     switch (cls) {
-      case 'glacier': return { family: 'soil',  sub: 'snow',   pri: 6 };
-      case 'forest':  return { family: 'green', sub: 'forest', pri: 5 };
-      case 'scrub':   return { family: 'green', sub: 'scrub',  pri: 4 };
-      case 'orchard': return { family: 'green', sub: 'orchard', pri: 4 };
-      case 'farm':    return { family: 'green', sub: 'farm',   pri: 3 };
-      case 'grass':   return { family: 'green', sub: 'grass',  pri: 3 };
-      case 'rock':    return { family: 'soil',  sub: 'rock',   pri: 4 };
-      case 'sand':    return { family: 'soil',  sub: 'sand',   pri: 3 };
-      case 'waste':   return { family: 'soil',  sub: 'soil',   pri: 2 };
-      case 'urban':   return { family: 'urban', sub: 'urban',  pri: 1 };
-      default:        return null;
+      case 'glacier':     return { family: 'soil',  sub: 'snow',     pri: 6 };
+      case 'forest':      return { family: 'green', sub: 'forest',   pri: 5 };
+      case 'scrub':       return { family: 'green', sub: 'scrub',    pri: 4 };
+      case 'orchard':     return { family: 'green', sub: 'orchard',  pri: 4 };
+      case 'farm':        return { family: 'green', sub: 'farm',     pri: 3 };
+      case 'cemetery':    return { family: 'green', sub: 'cemetery', pri: 3 };
+      case 'grass':       return { family: 'green', sub: 'grass',    pri: 3 };
+      case 'rock':        return { family: 'soil',  sub: 'rock',     pri: 4 };
+      case 'sand':        return { family: 'soil',  sub: 'sand',     pri: 3 };
+      case 'waste':       return { family: 'soil',  sub: 'soil',     pri: 2 };
+      case 'parking_lot': return { family: 'urban', sub: 'urban',    pri: 2 };
+      case 'solar_farm':  return { family: 'urban', sub: 'urban',    pri: 2 };
+      case 'urban':       return { family: 'urban', sub: 'urban',    pri: 1 };
+      default:            return null;
     }
   }
 
@@ -2451,24 +2520,35 @@ export class TerrainViewer {
     return inside;
   }
 
-  // Rasterise the area polygons, building footprint density, and hydrological
-  // riparian corridors onto the fine field grid. Returns the coarse `fam` grid
+  // Rasterise the area polygons, building footprint density, hydrological
+  // riparian corridors, flat infrastructure masks, cliff escarpment masks, and
+  // lake basin levels onto the fine field grid. Returns the coarse `fam` grid
   // ('green'|'soil'|'urban'|null) for backward compatibility while also populating
-  // `this._subBiomeField` and `this._waterDistField`.
-  _buildLandCoverField(areas, buildings, bbox, lines = null) {
+  // `_subBiomeField`, `_waterDistField`, `_flatMaskField`, `_cliffMaskField`, and
+  // `_waterBasinField`.
+  _buildLandCoverField(areas, buildings, bbox, lines = null, structures = null) {
     const N = FIELD_SIZE;
     const fam = [];
     const sub = [];
     const pri = [];
     const waterProx = [];
+    const flatMask = [];
+    const cliffMask = [];
+    const waterBasinElev = [];
     for (let i = 0; i < N; i++) {
       fam.push(new Array(N).fill(null));
       sub.push(new Array(N).fill(null));
       pri.push(new Array(N).fill(0));
       waterProx.push(new Float32Array(N));
+      flatMask.push(new Float32Array(N));
+      cliffMask.push(new Float32Array(N));
+      const basinRow = new Float32Array(N);
+      basinRow.fill(NaN);
+      waterBasinElev.push(basinRow);
     }
     const latSpan = (bbox.maxLat - bbox.minLat) || 1;
     const lngSpan = (bbox.maxLng - bbox.minLng) || 1;
+    const baseElev = this._baseField || this._field;
 
     for (const ar of (areas || [])) {
       const rings = ar.rings || [];
@@ -2486,14 +2566,21 @@ export class TerrainViewer {
       const j0 = Math.max(0, Math.floor((rminLng - bbox.minLng) / lngSpan * (N - 1)));
       const j1 = Math.min(N - 1, Math.ceil((rmaxLng - bbox.minLng) / lngSpan * (N - 1)));
 
-      if (ar.cls === 'water' || ar.cls === 'wetland') {
+      if (ar.cls === 'water' || ar.cls === 'wetland' || ar.cls === 'marina') {
+        const isOpenWater = ar.cls === 'water' || ar.cls === 'marina';
+        const basinCells = [];
+        const basinElevs = [];
         for (let i = i0; i <= i1; i++) {
           const lat = bbox.minLat + latSpan * i / (N - 1);
           for (let j = j0; j <= j1; j++) {
             const lng = bbox.minLng + lngSpan * j / (N - 1);
             if (!this._pointInRing(lat, lng, outer)) continue;
             if (holes.some((h) => this._pointInRing(lat, lng, h))) continue;
-            waterProx[i][j] = Math.max(waterProx[i][j], ar.cls === 'water' ? 1.0 : 0.78);
+            waterProx[i][j] = Math.max(waterProx[i][j], isOpenWater ? 1.0 : 0.78);
+            if (isOpenWater && baseElev && !this._isHole(baseElev[i][j])) {
+              basinCells.push([i, j]);
+              basinElevs.push(baseElev[i][j]);
+            }
             if (ar.cls === 'wetland' && pri[i][j] < 4) {
               fam[i][j] = 'green';
               sub[i][j] = 'wetland';
@@ -2501,37 +2588,45 @@ export class TerrainViewer {
             }
           }
         }
+        // Compute median water surface elevation for lakes/reservoirs/marinas so
+        // water polygons sit flat instead of tilting on coarse DEM facets.
+        if (basinElevs.length >= 2) {
+          basinElevs.sort((a, b) => a - b);
+          const med = basinElevs[basinElevs.length >> 1];
+          for (const [bi, bj] of basinCells) waterBasinElev[bi][bj] = med;
+        }
         continue;
       }
 
+      const isFlatArea = ar.cls === 'pitch' || ar.cls === 'pool' || ar.cls === 'parking_lot' || ar.cls === 'solar_farm';
       const info = TerrainViewer._landCoverFamily(ar.cls);
-      if (!info) continue;
+      if (!info && !isFlatArea) continue;
 
       for (let i = i0; i <= i1; i++) {
         const lat = bbox.minLat + latSpan * i / (N - 1);
         for (let j = j0; j <= j1; j++) {
-          if (info.pri <= pri[i][j]) continue;
           const lng = bbox.minLng + lngSpan * j / (N - 1);
           if (!this._pointInRing(lat, lng, outer)) continue;
           if (holes.some((h) => this._pointInRing(lat, lng, h))) continue;
-          fam[i][j] = info.family;
-          sub[i][j] = info.sub;
-          pri[i][j] = info.pri;
+          if (isFlatArea) flatMask[i][j] = Math.max(flatMask[i][j], 0.92);
+          if (info && info.pri > pri[i][j]) {
+            fam[i][j] = info.family;
+            sub[i][j] = info.sub;
+            pri[i][j] = info.pri;
+            if (ar.cls === 'urban') flatMask[i][j] = Math.max(flatMask[i][j], 0.55);
+          }
         }
       }
     }
 
-    // Rasterise OSM river/stream polylines into waterProx so river channels carve
-    // subtle valley incisions and their banks grow lush riparian vegetation.
+    // Rasterise OSM river/stream/rapids polylines into waterProx and
+    // roads/railways into flatMask so infrastructure stays crisp & smooth.
     const srcLines = lines || (this._featuresData && this._featuresData.lines) || [];
-    for (const ln of srcLines) {
-      if (ln.kind !== 'water' || !Array.isArray(ln.pts) || ln.pts.length < 2) continue;
-      const isRiver = ln.cls === 'river';
-      const radius = isRiver ? 3.2 : 2.2;
-      const strength = isRiver ? 0.95 : 0.72;
-      for (let k = 0; k < ln.pts.length - 1; k++) {
-        const [la0, lo0] = ln.pts[k];
-        const [la1, lo1] = ln.pts[k + 1];
+    const rasterLine = (pts, radius, strength, targetGrid) => {
+      const rCeil = Math.ceil(radius);
+      for (let k = 0; k < pts.length - 1; k++) {
+        const [la0, lo0] = pts[k];
+        const [la1, lo1] = pts[k + 1];
         const fi0 = (la0 - bbox.minLat) / latSpan * (N - 1);
         const fj0 = (lo0 - bbox.minLng) / lngSpan * (N - 1);
         const fi1 = (la1 - bbox.minLat) / latSpan * (N - 1);
@@ -2541,7 +2636,6 @@ export class TerrainViewer {
           const t = s / steps;
           const ci = fi0 + (fi1 - fi0) * t;
           const cj = fj0 + (fj1 - fj0) * t;
-          const rCeil = Math.ceil(radius);
           const iMin = Math.max(0, Math.floor(ci - rCeil));
           const iMax = Math.min(N - 1, Math.ceil(ci + rCeil));
           const jMin = Math.max(0, Math.floor(cj - rCeil));
@@ -2551,11 +2645,30 @@ export class TerrainViewer {
               const d = Math.hypot(ii - ci, jj - cj);
               if (d <= radius) {
                 const w = strength * (1 - d / radius);
-                if (w > waterProx[ii][jj]) waterProx[ii][jj] = w;
+                if (w > targetGrid[ii][jj]) targetGrid[ii][jj] = w;
               }
             }
           }
         }
+      }
+    };
+
+    for (const ln of srcLines) {
+      if (!Array.isArray(ln.pts) || ln.pts.length < 2) continue;
+      if (ln.kind === 'water') {
+        const isRiver = ln.cls === 'river' || ln.cls === 'rapids';
+        rasterLine(ln.pts, isRiver ? 3.2 : 2.2, isRiver ? 0.95 : 0.72, waterProx);
+      } else if (ln.cls === 'major' || ln.cls === 'minor' || ln.cls === 'railway') {
+        const r = ln.cls === 'major' ? 2.4 : 1.7;
+        rasterLine(ln.pts, r, 0.88, flatMask);
+      }
+    }
+
+    // Rasterise natural=cliff escarpments so terrain relief & rock textures accentuate them.
+    const srcStructures = structures || (this._featuresData && this._featuresData.structures) || [];
+    for (const st of srcStructures) {
+      if (st.cls === 'cliff' && Array.isArray(st.pts) && st.pts.length >= 2) {
+        rasterLine(st.pts, 2.2, 0.95, cliffMask);
       }
     }
 
@@ -2571,8 +2684,7 @@ export class TerrainViewer {
       }
     }
 
-    // Built-up density: where building footprints cluster in a neighbourhood and
-    // no higher-priority cover claimed it, mark the ground urban (灰).
+    // Built-up density & building footprint flattening.
     if (Array.isArray(buildings) && buildings.length) {
       const counts = [];
       for (let i = 0; i < N; i++) counts.push(new Float32Array(N));
@@ -2585,11 +2697,13 @@ export class TerrainViewer {
         const gi = Math.round((cla - bbox.minLat) / latSpan * (N - 1));
         const gj = Math.round((clo - bbox.minLng) / lngSpan * (N - 1));
         if (gi < 0 || gi >= N || gj < 0 || gj >= N) continue;
+        flatMask[gi][gj] = Math.max(flatMask[gi][gj], 0.95);
         for (let di = -1; di <= 1; di++) {
           for (let dj = -1; dj <= 1; dj++) {
             const ii = gi + di, jj = gj + dj;
             if (ii >= 0 && ii < N && jj >= 0 && jj < N) {
               counts[ii][jj] += (di === 0 && dj === 0) ? 1.0 : 0.45;
+              flatMask[ii][jj] = Math.max(flatMask[ii][jj], 0.42);
             }
           }
         }
@@ -2606,31 +2720,34 @@ export class TerrainViewer {
       }
     }
 
-    // Satellite land-cover refinement: fill in the cover OSM simply doesn't have.
-    // Snow/ice fields (very bright + almost colourless, only above the montane
-    // belt so bright gravel bars and rooftops aren't mistaken for them) and open
-    // water (dark + distinctly blue) read unambiguously in the imagery, so they
-    // are promoted wherever no higher-priority OSM polygon claimed the cell. This
-    // is what keeps the auto-generated surface matching the real landscape in the
-    // (common) case of sparse OSM coverage.
+    // Satellite spectral land-cover inference (with cloud/shadow confidence rejection)
+    // to fill in landforms OSM doesn't cover: snow, water, landslide scars/scree,
+    // gravel bars, dense canopy, meadows, and flat urban roofs.
     if (this._satImageData) {
-      const elevField = this._field;
+      const elevField = this._baseField || this._field;
+      const slopeField = this._slopeField;
       for (let i = 0; i < N; i++) {
         const v = i / (N - 1);
         for (let j = 0; j < N; j++) {
           const sx = this._sampleSatelliteAtUV(j / (N - 1), v);
           if (!sx) continue;
-          const mx = Math.max(sx.r, sx.g, sx.b);
-          const mn = Math.min(sx.r, sx.g, sx.b);
-          const satur = mx > 0.01 ? (mx - mn) / mx : 0;
           const raw = elevField ? elevField[i][j] : null;
           const elev = this._isHole(raw) ? null : raw;
-          if (sx.luma > 0.8 && satur < 0.08 && Number.isFinite(elev) && elev > 2400 && pri[i][j] < 6) {
+          const slope = slopeField ? slopeField[i][j] : 0;
+          const cls = classifySatellitePixel(sx.r, sx.g, sx.b, elev, slope, waterProx[i][j]);
+          if (cls.inferredSub === 'snow' && pri[i][j] < 6) {
             fam[i][j] = 'soil';
             sub[i][j] = 'snow';
             pri[i][j] = 6;
-          } else if (sx.luma < 0.3 && sx.b > sx.r * 1.15 && sx.exg < -0.02) {
+          } else if (cls.inferredSub === 'water') {
             waterProx[i][j] = Math.max(waterProx[i][j], 0.92);
+          } else if (cls.inferredSub && pri[i][j] === 0 && cls.conf > 0.52) {
+            const mapped = TerrainViewer._landCoverFamily(cls.inferredSub === 'forest' ? 'forest' : cls.inferredSub);
+            if (mapped) {
+              fam[i][j] = mapped.family;
+              sub[i][j] = mapped.sub;
+              // Leave pri at 0 so a later OSM polygon always overrides spectral inference.
+            }
           }
         }
       }
@@ -2638,6 +2755,9 @@ export class TerrainViewer {
 
     this._subBiomeField = sub;
     this._waterDistField = waterProx;
+    this._flatMaskField = flatMask;
+    this._cliffMaskField = cliffMask;
+    this._waterBasinField = waterBasinElev;
     return fam;
   }
 
@@ -2661,22 +2781,29 @@ export class TerrainViewer {
 
   // Re-sculpt micro-relief, update vertex colours, and synthesize the high-res
   // PBR surface textures once OSM map features and/or satellite data are ready.
-  _applyLandCoverColors(areas, buildings, bbox, lines = null) {
+  _applyLandCoverColors(areas, buildings, bbox, lines = null, structures = null) {
     if (!this.terrainMesh || !this._field) return;
-    const fam = this._buildLandCoverField(areas, buildings, bbox, lines);
-    this._landCoverField = fam;
-    this._refreshTerrainSurfaceFromSources(bbox);
+    this._refreshTerrainSurfaceFromSources(bbox, { areas, buildings, lines, structures });
   }
 
-  // Refresh the terrain mesh's sculpted relief, geomorphological fields, vertex
-  // colours, analytic normals, and synthesized high-res PBR surface textures from
-  // all currently available sources (DEM + OSM + Satellite).
-  _refreshTerrainSurfaceFromSources(bbox = this._bbox) {
+  // Refresh the terrain mesh's land-cover field, sculpted relief, geomorphology
+  // fields, vertex colours, analytic normals, and synthesized tangent-space PBR
+  // surface textures from all currently available sources (DEM + OSM + Satellite).
+  // Rebuilding land cover here fixes the OSM <-> Satellite arrival-order race.
+  _refreshTerrainSurfaceFromSources(bbox = this._bbox, osmOverride = null) {
     if (!this.terrainMesh || !this._field || !bbox) return;
     const N = FIELD_SIZE;
 
-    // Re-sculpt subtle hydrological channels and forest canopy / rock micro-relief
-    // into the height field and update the mesh vertex Y positions + normals.
+    const areas = osmOverride ? osmOverride.areas : this._featuresData?.areas;
+    const buildings = osmOverride ? osmOverride.buildings : this._featuresData?.buildings;
+    const lines = osmOverride ? osmOverride.lines : this._featuresData?.lines;
+    const structures = osmOverride ? osmOverride.structures : this._featuresData?.structures;
+    if (osmOverride || areas || buildings || lines || structures || this._satImageData) {
+      this._landCoverField = this._buildLandCoverField(areas || [], buildings || [], bbox, lines || null, structures || null);
+    }
+
+    // Re-sculpt subtle hydrological channels, basin levels, cliff escarpments,
+    // and canopy / rock micro-relief before refreshing geomorphology and mesh.
     this._sculptTerrainRelief(bbox);
     const field = this._field;
     const minElev = this._fieldMinV;
@@ -2712,6 +2839,9 @@ export class TerrainViewer {
       const curvs = this._curvatureField;
       const aspects = this._aspectField;
       const aos = this._aoField;
+      const flows = this._flowAccumField;
+      const twis = this._twiField;
+      const taluses = this._talusField;
       let idx = 0;
       for (let i = 0; i < N; i++) {
         const v = i / (N - 1);
@@ -2720,6 +2850,11 @@ export class TerrainViewer {
           const raw = field[i][j];
           const elev = this._isHole(raw) ? minElev : raw;
           const sat = this._sampleSatelliteAtUV(u, v);
+          let satVeg = null;
+          if (sat) {
+            const cls = classifySatellitePixel(sat.r, sat.g, sat.b, elev, slopes[i][j], waterProx ? waterProx[i][j] : 0);
+            satVeg = cls.conf > 0.35 ? cls.exg : null;
+          }
           const [r, g, b] = TerrainViewer._terrainColorFor(
             fam ? fam[i][j] : null,
             elev,
@@ -2730,7 +2865,10 @@ export class TerrainViewer {
               aspect: aspects ? aspects[i][j] : 0,
               ao: aos ? aos[i][j] : 1,
               waterProx: waterProx ? waterProx[i][j] : 0,
-              satVeg: sat ? sat.exg : null,
+              satVeg,
+              flowAccum: flows ? flows[i][j] : 0,
+              twi: twis ? twis[i][j] : 0,
+              talus: taluses ? taluses[i][j] : 0,
             }
           );
           colorAttr.setXYZ(idx++, r, g, b);
@@ -2767,79 +2905,12 @@ export class TerrainViewer {
   // Cached per satellite mosaic (_satCanvasKey); null when there is no usable
   // imagery (offline, no coverage, or a fully transparent mosaic).
   _computeSatelliteStats() {
-    const img = this._satImageData;
-    if (!img || !img.data || !img.width || !img.height) {
+    if (!this._satImageData) {
       this._satStats = null;
       return null;
     }
     if (this._satStats && this._satStatsKey === this._satCanvasKey) return this._satStats;
-
-    const data = img.data;
-    const W = img.width;
-    const H = img.height;
-    const LP = 20;
-    const hist = new Float64Array(256);
-    const sum = new Float64Array(LP * LP);
-    const cnt = new Float64Array(LP * LP);
-    // Stride-sample: a mosaic is 512–1536 px per side and the statistics only need
-    // a few tens of thousands of samples.
-    const step = Math.max(1, Math.round(Math.min(W, H) / 256));
-    let n = 0;
-    for (let y = 0; y < H; y += step) {
-      const ly = Math.min(LP - 1, Math.floor(y / H * LP));
-      for (let x = 0; x < W; x += step) {
-        const k = (y * W + x) * 4;
-        if (data[k + 3] < 32) continue;
-        const l = (0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2]) / 255;
-        hist[Math.max(0, Math.min(255, Math.round(l * 255)))]++;
-        const c = ly * LP + Math.min(LP - 1, Math.floor(x / W * LP));
-        sum[c] += l;
-        cnt[c]++;
-        n++;
-      }
-    }
-    if (n < 64) {
-      this._satStats = null;
-      this._satStatsKey = this._satCanvasKey;
-      return null;
-    }
-
-    const pct = (frac) => {
-      const target = n * frac;
-      let acc = 0;
-      for (let i = 0; i < 256; i++) {
-        acc += hist[i];
-        if (acc >= target) return i / 255;
-      }
-      return 1;
-    };
-    const lo = pct(0.02);
-    const hi = Math.max(lo + 0.08, pct(0.98));
-    let mean = 0;
-    for (let i = 0; i < 256; i++) mean += (i / 255) * hist[i];
-    mean /= n;
-
-    const lpRaw = new Float32Array(LP * LP);
-    for (let c = 0; c < lpRaw.length; c++) lpRaw[c] = cnt[c] > 0 ? sum[c] / cnt[c] : mean;
-    // One 3×3 box pass so the illumination field has no visible cell seams.
-    const lp = new Float32Array(LP * LP);
-    for (let i = 0; i < LP; i++) {
-      for (let j = 0; j < LP; j++) {
-        let acc = 0;
-        let w = 0;
-        for (let di = -1; di <= 1; di++) {
-          const ii = Math.max(0, Math.min(LP - 1, i + di));
-          for (let dj = -1; dj <= 1; dj++) {
-            const jj = Math.max(0, Math.min(LP - 1, j + dj));
-            acc += lpRaw[ii * LP + jj];
-            w++;
-          }
-        }
-        lp[i * LP + j] = acc / w;
-      }
-    }
-
-    this._satStats = { lo, hi, mean, lp, lpN: LP };
+    this._satStats = computeSatelliteStats(this._satImageData);
     this._satStatsKey = this._satCanvasKey;
     return this._satStats;
   }
@@ -2861,423 +2932,61 @@ export class TerrainViewer {
     const field = this._field;
     const minElev = this._fieldMinV;
     const slopes = this._slopeField || this._computeFieldSlopes(field, bbox, N);
-    const curvs = this._curvatureField;
-    const aspects = this._aspectField;
-    const aos = this._aoField;
-    const fam = this._landCoverField;
-    const sub = this._subBiomeField;
-    const waterProx = this._waterDistField;
+    const { albedoData, normalData, roughData } = synthesizeSurfaceBuffers({
+      TEX,
+      N,
+      field,
+      minElev,
+      slopes,
+      curvs: this._curvatureField,
+      aspects: this._aspectField,
+      aos: this._aoField,
+      flowAccum: this._flowAccumField,
+      twi: this._twiField,
+      talus: this._talusField,
+      fam: this._landCoverField,
+      sub: this._subBiomeField,
+      waterProx: this._waterDistField,
+      flatMask: this._flatMaskField,
+      cliffMask: this._cliffMaskField,
+      satImageData: this._satImageData,
+      satStats: this._computeSatelliteStats(),
+      satMode: !!this._satelliteEnabled,
+      colorForFn: TerrainViewer._terrainColorFor,
+      isHole: (v) => this._isHole(v),
+    });
 
-    // 1) Precompute spatially-feathered vertex colours, canopy weight, rock weight,
-    //    cultivation / snow weights, water proximity, and analytical hillshade on
-    //    the N×N grid so the per-texel pass only needs fast bilinear interpolation
-    //    + micro-texture noise.
-    const gridR = new Float32Array(N * N);
-    const gridG = new Float32Array(N * N);
-    const gridB = new Float32Array(N * N);
-    const gridCanopy = new Float32Array(N * N);
-    const gridRock = new Float32Array(N * N);
-    const gridFarm = new Float32Array(N * N);
-    const gridOrchard = new Float32Array(N * N);
-    const gridSnow = new Float32Array(N * N);
-    const gridWater = new Float32Array(N * N);
-    const gridShade = new Float32Array(N * N);
-    const gridElev = new Float32Array(N * N);
-
-    const rawR = new Float32Array(N * N);
-    const rawG = new Float32Array(N * N);
-    const rawB = new Float32Array(N * N);
-    const rawCanopy = new Float32Array(N * N);
-    const rawRock = new Float32Array(N * N);
-    const rawFarm = new Float32Array(N * N);
-    const rawOrchard = new Float32Array(N * N);
-    const rawSnow = new Float32Array(N * N);
-
-    for (let i = 0; i < N; i++) {
-      const v = i / (N - 1);
-      for (let j = 0; j < N; j++) {
-        const u = j / (N - 1);
-        const k = i * N + j;
-        const raw = field[i][j];
-        const elev = this._isHole(raw) ? minElev : raw;
-        gridElev[k] = elev;
-        const s = slopes[i][j] || 0;
-        const c = curvs ? curvs[i][j] : 0;
-        const a = aspects ? aspects[i][j] : 0;
-        const ao = aos ? aos[i][j] : 1;
-        const wp = waterProx ? waterProx[i][j] : 0;
-        const sb = sub ? sub[i][j] : null;
-        const fm = fam ? fam[i][j] : null;
-        const sat = this._sampleSatelliteAtUV(u, v);
-
-        const [cr, cg, cb] = TerrainViewer._terrainColorFor(fm, elev, s, {
-          sub: sb, curvature: c, aspect: a, ao, waterProx: wp, satVeg: sat ? sat.exg : null,
-        });
-        rawR[k] = cr; rawG[k] = cg; rawB[k] = cb;
-
-        // Cultivated cover (row-planted orchards/tea vs furrowed field crops) and
-        // perennial snow/ice. Snow is also inferred above the local snowline so
-        // high peaks read as snowfields even where OSM has no glacier polygon.
-        rawFarm[k] = sb === 'farm' ? 1 : 0;
-        rawOrchard[k] = sb === 'orchard' ? 1 : 0;
-        let snowW = sb === 'snow' ? 1 : 0;
-        if (elev > 3750) snowW = Math.max(snowW, Math.min(1, (elev - 3750) / 260));
-        rawSnow[k] = snowW;
-        const cultivated = rawFarm[k] > 0 || rawOrchard[k] > 0 || snowW > 0.4;
-
-        // Canopy fullness (0..1) drives 3D crown mottling and bump amplitude.
-        let cw = 0;
-        if (sb === 'forest') cw = 0.95;
-        else if (sb === 'riparian') cw = 0.78;
-        else if (sb === 'scrub') cw = 0.55;
-        else if (sb === 'grass' || sb === 'wetland') cw = 0.18;
-        else if (fm == null && elev < 3300 && s < 0.85) {
-          cw = Math.max(0.15, Math.min(0.85, 0.48 - c * 0.25 + wp * 0.3 + (sat ? sat.exg * 0.45 : 0)));
-        }
-        // Satellite greenness can promote canopy on unlabelled ground, but never on
-        // cultivated rows, bare rock, snow or built-up land — those have their own
-        // surface structure and tree-crown mottling would destroy it.
-        if (sat && sat.exg > 0.12 && sb !== 'urban' && sb !== 'rock' && !cultivated) {
-          cw = Math.max(cw, Math.min(0.92, 0.35 + sat.exg * 0.85));
-        }
-        if (cultivated) cw = Math.min(cw, 0.12);
-        rawCanopy[k] = cw;
-
-        // Rock / cliff / scree weight (0..1) drives stratified bedrock veins & bump.
-        let rw = sb === 'rock' ? 0.95 : (sb === 'soil' ? 0.35 : 0);
-        const slopeRock = Math.max(0, Math.min(1, (s + Math.max(0, c) * 0.25 - 0.52) / 0.85));
-        rw = Math.max(rw, slopeRock * (sb === 'forest' ? 0.35 : 0.88));
-        if (sat && sat.exg < -0.05 && s > 0.25) rw = Math.max(rw, Math.min(0.85, (-sat.exg) * 1.3));
-        // Snow and worked fields bury the bedrock texture.
-        if (snowW > 0.2) rw *= Math.max(0, 1 - snowW);
-        if (rawFarm[k] > 0 || rawOrchard[k] > 0) rw *= 0.2;
-        rawRock[k] = rw;
-        gridWater[k] = wp;
-
-        // Dual-azimuth cartographic hillshade factor + valley AO.
-        const sinSlope = Math.sin(Math.atan(s));
-        const cosSlope = Math.cos(Math.atan(s));
-        // Primary NW oblique light + secondary SE counter-light.
-        const nw = cosSlope * 0.62 + sinSlope * 0.78 * Math.cos(a - (-Math.PI * 0.72));
-        const se = cosSlope * 0.72 + sinSlope * 0.68 * Math.cos(a - (Math.PI * 0.28));
-        const hs = (0.68 * Math.max(0.15, nw) + 0.32 * Math.max(0.2, se));
-        gridShade[k] = Math.max(0.52, Math.min(1.22, (0.55 + 0.62 * hs) * (0.78 + 0.22 * ao)));
-      }
-    }
-
-    // 5×5 spatial feather over the N×N biome arrays (inverse-square weights) so
-    // polygon boundaries dissolve organically instead of showing grid-aligned
-    // steps. The DEM-derived shade/elevation fields are deliberately NOT blurred —
-    // they must stay geometrically true to the terrain.
-    const FEATHER = 2;
-    for (let i = 0; i < N; i++) {
-      for (let j = 0; j < N; j++) {
-        let sr = 0, sg = 0, sb = 0, sc = 0, srk = 0, sf = 0, so = 0, sn = 0, wSum = 0;
-        for (let di = -FEATHER; di <= FEATHER; di++) {
-          const ii = i + di < 0 ? 0 : (i + di >= N ? N - 1 : i + di);
-          for (let dj = -FEATHER; dj <= FEATHER; dj++) {
-            const jj = j + dj < 0 ? 0 : (j + dj >= N ? N - 1 : j + dj);
-            const wt = 1 / (1 + di * di + dj * dj);
-            const nk = ii * N + jj;
-            sr += rawR[nk] * wt;
-            sg += rawG[nk] * wt;
-            sb += rawB[nk] * wt;
-            sc += rawCanopy[nk] * wt;
-            srk += rawRock[nk] * wt;
-            sf += rawFarm[nk] * wt;
-            so += rawOrchard[nk] * wt;
-            sn += rawSnow[nk] * wt;
-            wSum += wt;
-          }
-        }
-        const k = i * N + j;
-        gridR[k] = sr / wSum;
-        gridG[k] = sg / wSum;
-        gridB[k] = sb / wSum;
-        gridCanopy[k] = sc / wSum;
-        gridRock[k] = srk / wSum;
-        gridFarm[k] = sf / wSum;
-        gridOrchard[k] = so / wSum;
-        gridSnow[k] = sn / wSum;
-      }
-    }
-
-    // 2) Synthesize the Albedo, Bump, and Roughness canvases.
-    const albedoCanvas = document.createElement('canvas');
-    albedoCanvas.width = TEX; albedoCanvas.height = TEX;
-    const albedoCtx = albedoCanvas.getContext('2d');
-    const albedoImg = albedoCtx.createImageData(TEX, TEX);
-    const aData = albedoImg.data;
-
-    const bumpCanvas = document.createElement('canvas');
-    bumpCanvas.width = TEX; bumpCanvas.height = TEX;
-    const bumpCtx = bumpCanvas.getContext('2d');
-    const bumpImg = bumpCtx.createImageData(TEX, TEX);
-    const bData = bumpImg.data;
-
-    const roughCanvas = document.createElement('canvas');
-    roughCanvas.width = TEX; roughCanvas.height = TEX;
-    const roughCtx = roughCanvas.getContext('2d');
-    const roughImg = roughCtx.createImageData(TEX, TEX);
-    const rData = roughImg.data;
-
-    const satImg = this._satImageData;
-    const satStats = this._computeSatelliteStats();
-    const hasSat = !!(satImg && satImg.data && satImg.width > 0 && satImg.height > 0 && satStats);
-    const satMode = !!this._satelliteEnabled && hasSat;
-    const satLo = satStats ? satStats.lo : 0;
-    const satSpan = satStats ? Math.max(0.08, satStats.hi - satStats.lo) : 1;
-    const satW = satImg ? satImg.width : 0;
-    const satH = satImg ? satImg.height : 0;
-    const satData = satImg ? satImg.data : null;
-    const lpN = satStats ? satStats.lpN : 1;
-    const lpArr = satStats ? satStats.lp : null;
-
-    const bilerp = (arr, gi, gj) => {
-      const i0 = Math.max(0, Math.min(N - 2, Math.floor(gi)));
-      const j0 = Math.max(0, Math.min(N - 2, Math.floor(gj)));
-      const ty = gi - i0;
-      const tx = gj - j0;
-      const k00 = i0 * N + j0;
-      const top = arr[k00] + (arr[k00 + 1] - arr[k00]) * tx;
-      const bot = arr[k00 + N] + (arr[k00 + N + 1] - arr[k00 + N]) * tx;
-      return top + (bot - top) * ty;
+    const makeCanvasTex = (pixels, isSrgb) => {
+      const cv = document.createElement('canvas');
+      cv.width = TEX;
+      cv.height = TEX;
+      const ctx = cv.getContext('2d');
+      const img = ctx.createImageData(TEX, TEX);
+      img.data.set(pixels);
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(cv);
+      if (isSrgb) tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = aniso;
+      tex.needsUpdate = true;
+      return tex;
     };
-
-    // Bilinear sample of the blurred satellite illumination field (v = 1 is north).
-    const lpAt = (u, v) => {
-      const fi = Math.max(0, Math.min(lpN - 1, (1 - v) * (lpN - 1)));
-      const fj = Math.max(0, Math.min(lpN - 1, u * (lpN - 1)));
-      const i0 = Math.max(0, Math.min(lpN - 2, Math.floor(fi)));
-      const j0 = Math.max(0, Math.min(lpN - 2, Math.floor(fj)));
-      const ty = fi - i0;
-      const tx = fj - j0;
-      const k00 = i0 * lpN + j0;
-      const top = lpArr[k00] + (lpArr[k00 + 1] - lpArr[k00]) * tx;
-      const bot = lpArr[k00 + lpN] + (lpArr[k00 + lpN + 1] - lpArr[k00 + lpN]) * tx;
-      return top + (bot - top) * ty;
-    };
-
-    for (let py = 0; py < TEX; py++) {
-      const v = 1 - py / (TEX - 1); // py=0 is north (v=1, maxLat)
-      const gi = v * (N - 1);
-      for (let px = 0; px < TEX; px++) {
-        const u = px / (TEX - 1);
-        const gj = u * (N - 1);
-        const pIdx = (py * TEX + px) * 4;
-
-        // Multi-scale procedural micro-texture:
-        //  • nCrown: cellular forest tree-crown domes (sunlit crown tips & dark gaps)
-        //  • nPatch: medium landscape patchiness (clearing / meadow / shrub clusters)
-        //  • strataWave: contour-following bedrock strata & cliff fractures
-        const nCrown1 = TerrainViewer._valueNoise2D(u * 96, v * 96);
-        const nCrown2 = TerrainViewer._valueNoise2D(u * 44 + 17.3, v * 44 + 9.1);
-        const crownDome = Math.sin(nCrown1 * Math.PI) * 0.65 + nCrown2 * 0.35; // 0..1
-        const nPatch = TerrainViewer._valueNoise2D(u * 18 + 3.7, v * 18 + 11.2) - 0.5;
-
-        // Dissolve the remaining grid alignment of the land-cover polygons: the
-        // biome lookups are warped by a low-frequency noise offset of well under a
-        // grid cell — enough to break the rasteriser's staircase without shifting a
-        // small polygon off its real ground position — while shade/elevation stay
-        // on the true geometry.
-        const bi = Math.max(0, Math.min(N - 1,
-          gi + (TerrainViewer._valueNoise2D(u * 6.5 + 21.3, v * 6.5 + 5.9) - 0.5) * 1.6));
-        const bj = Math.max(0, Math.min(N - 1,
-          gj + (TerrainViewer._valueNoise2D(u * 6.5 + 77.1, v * 6.5 + 41.2) - 0.5) * 1.6));
-
-        let r = bilerp(gridR, bi, bj);
-        let g = bilerp(gridG, bi, bj);
-        let b = bilerp(gridB, bi, bj);
-        const canopy = bilerp(gridCanopy, bi, bj);
-        const rock = bilerp(gridRock, bi, bj);
-        const farm = bilerp(gridFarm, bi, bj);
-        const orchard = bilerp(gridOrchard, bi, bj);
-        const snow = bilerp(gridSnow, bi, bj);
-        const water = bilerp(gridWater, bi, bj);
-        const shade = bilerp(gridShade, gi, gj);
-        const elev = bilerp(gridElev, gi, gj);
-        const strataWave = Math.sin((elev * 0.14) + nCrown2 * 4.2) * 0.5 + 0.5;
-
-        // Apply organic canopy crown mottling & meadow variation to procedural base.
-        if (canopy > 0.08) {
-          const crownDelta = (crownDome - 0.52) * 0.24 * canopy;
-          r += crownDelta * 0.72 + nPatch * 0.04 * canopy;
-          g += crownDelta * 1.05 + nPatch * 0.06 * canopy;
-          b += crownDelta * 0.55;
-        } else {
-          // Subtle meadow / soil grain, muted over snow.
-          const grain = ((nCrown1 - 0.5) * 0.06 + nPatch * 0.04) * (1 - snow * 0.75);
-          r += grain; g += grain; b += grain * 0.85;
-        }
-
-        // Cultivation patterns. The row azimuth is driven by the low-frequency
-        // patch noise so neighbouring fields don't all line up, which is what sells
-        // farmland as farmland from an oblique camera.
-        let rowBump = 0;
-        if (farm > 0.05) {
-          const ang = nPatch * 2.4;
-          const rows = Math.sin((u * Math.cos(ang) + v * Math.sin(ang)) * 430) * 0.5 + 0.5;
-          const furrow = (rows - 0.5) * 0.17 * farm;
-          r += furrow;
-          g += furrow * 0.9;
-          b += furrow * 0.6;
-          rowBump += (rows - 0.5) * 0.5 * farm;
-        }
-        if (orchard > 0.05) {
-          const ang = nPatch * 2.4 + 0.6;
-          const ca = Math.cos(ang);
-          const sa = Math.sin(ang);
-          const crowns = Math.max(0, Math.sin((u * ca + v * sa) * 310))
-            * Math.max(0, Math.sin((v * ca - u * sa) * 310));
-          const d = (crowns - 0.3) * 0.26 * orchard;
-          r += d * 0.7;
-          g += d;
-          b += d * 0.5;
-          rowBump += (crowns - 0.3) * 0.7 * orchard;
-        }
-        if (snow > 0.05) {
-          // Wind-sculpted sastrugi streaks, blue-shadowed in the troughs.
-          const streak = Math.sin((u * 0.8 + v * 0.6) * 160 + nCrown2 * 5) * 0.5 + 0.5;
-          const d = (streak - 0.5) * 0.07 * snow;
-          r += d * 0.8;
-          g += d * 0.9;
-          b += d;
-          rowBump += (streak - 0.5) * 0.3 * snow;
-        }
-
-        // Apply stratified rock veins & scree texture on steep slopes / cliffs.
-        if (rock > 0.08) {
-          const rockMod = ((strataWave - 0.5) * 0.18 + (nCrown1 - 0.5) * 0.14) * rock;
-          r += rockMod;
-          g += rockMod * 0.96;
-          b += rockMod * 0.90;
-        }
-
-        // Apply dual-azimuth hillshade & valley AO to procedural colour.
-        r *= shade;
-        g *= shade;
-        b *= shade;
-
-        // Fuse with satellite imagery when available. The imagery is
-        // contrast-stretched, stripped of its own baked-in illumination, and re-lit
-        // by the DEM hillshade, so it reinforces the 3D relief instead of fighting
-        // it — and its high-frequency residual drives the bump map, which is what
-        // gives the surface real-world texture rather than pure procedural noise.
-        let satDetail = 0;
-        if (hasSat) {
-          const fx = u * (satW - 1);
-          const fy = (1 - v) * (satH - 1);
-          const sx0 = Math.max(0, Math.min(satW - 1, Math.floor(fx)));
-          const sy0 = Math.max(0, Math.min(satH - 1, Math.floor(fy)));
-          const sx1 = Math.min(satW - 1, sx0 + 1);
-          const sy1 = Math.min(satH - 1, sy0 + 1);
-          const tx = fx - sx0;
-          const ty = fy - sy0;
-          const i00 = (sy0 * satW + sx0) * 4;
-          const i10 = (sy0 * satW + sx1) * 4;
-          const i01 = (sy1 * satW + sx0) * 4;
-          const i11 = (sy1 * satW + sx1) * 4;
-          if (satData[i00 + 3] > 32 && satData[i11 + 3] > 32) {
-            // Bilinear sample so the mosaic doesn't stair-step when stretched over
-            // a 1024² surface texture.
-            const chan = (o) => {
-              const top = satData[i00 + o] + (satData[i10 + o] - satData[i00 + o]) * tx;
-              const bot = satData[i01 + o] + (satData[i11 + o] - satData[i01 + o]) * tx;
-              return (top + (bot - top) * ty) / 255;
-            };
-            const s0 = chan(0);
-            const s1 = chan(1);
-            const s2 = chan(2);
-            const sLuma = 0.299 * s0 + 0.587 * s1 + 0.114 * s2;
-
-            // Percentile stretch, then subtract the local illumination to leave the
-            // surface detail (−0.5..0.5). Only ~55% of the large-scale tone is
-            // flattened out: a dark forest canopy genuinely is darker than a gravel
-            // bar, so fully normalising it would throw away real albedo along with
-            // the baked-in shading. The result is re-lit by the DEM hillshade.
-            const stretched = Math.max(0, Math.min(1, (sLuma - satLo) / satSpan));
-            const localL = Math.max(0, Math.min(1, (lpAt(u, v) - satLo) / satSpan));
-            satDetail = Math.max(-0.5, Math.min(0.5, stretched - localL));
-            const tone = stretched * 0.45 + (0.5 + satDetail * 1.3) * 0.55;
-            const relit = Math.max(0.03, Math.min(1.3, tone * shade * 1.08));
-
-            // Keep the real chroma as an offset around the new luminance, with a
-            // gentle vibrance boost so aerial haze doesn't wash the colours out.
-            const vib = 1.3;
-            const sr = Math.max(0, Math.min(1, relit + (s0 - sLuma) * vib));
-            const sg = Math.max(0, Math.min(1, relit + (s1 - sLuma) * vib));
-            const sb = Math.max(0, Math.min(1, relit + (s2 - sLuma) * vib));
-
-            // Explicit 衛星 mode leans on the imagery and keeps a 20% biome tint;
-            // the automatic hybrid blends ~34% imagery into the OSM/geomorphology
-            // surface so real vegetation density and bare patches come through.
-            const satMix = satMode ? 0.80 : 0.34;
-            r = r * (1 - satMix) + sr * satMix;
-            g = g * (1 - satMix) + sg * satMix;
-            b = b * (1 - satMix) + sb * satMix;
-          }
-        }
-
-        aData[pIdx]     = Math.max(0, Math.min(255, Math.round(r * 255)));
-        aData[pIdx + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
-        aData[pIdx + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
-        aData[pIdx + 3] = 255;
-
-        // Bump map height (0..255): 3D canopy domes in forests, craggy strata on
-        // rock, planting/furrow relief on cultivated ground, and real-world
-        // micro-relief from the satellite residual; smooth over water channels.
-        const waterFlatten = Math.max(0, 1 - water * 0.85);
-        const bumpVal = (
-          0.5 +
-          (crownDome - 0.5) * 0.55 * canopy +
-          (strataWave * 0.6 + nCrown1 * 0.4 - 0.5) * 0.65 * rock +
-          rowBump * 0.22 +
-          satDetail * 0.45 +
-          (nCrown2 - 0.5) * 0.14
-        ) * waterFlatten;
-        const bByte = Math.max(0, Math.min(255, Math.round(bumpVal * 255)));
-        bData[pIdx] = bData[pIdx + 1] = bData[pIdx + 2] = bByte;
-        bData[pIdx + 3] = 255;
-
-        // Roughness map (0..255): water/wetlands are glossy (low roughness), forest
-        // canopy is matte (high roughness), exposed rock has a subtle mineral sheen
-        // and snow/ice is smoother still.
-        let rough = 0.86 + canopy * 0.08 - rock * 0.14 - water * 0.52 - snow * 0.2;
-        rough = Math.max(0.22, Math.min(0.96, rough));
-        const rByte = Math.round(rough * 255);
-        rData[pIdx] = rData[pIdx + 1] = rData[pIdx + 2] = rByte;
-        rData[pIdx + 3] = 255;
-      }
-    }
-
-    albedoCtx.putImageData(albedoImg, 0, 0);
-    bumpCtx.putImageData(bumpImg, 0, 0);
-    roughCtx.putImageData(roughImg, 0, 0);
 
     const aniso = this.renderer?.capabilities?.getMaxAnisotropy?.() || 1;
-
     this._surfaceMap?.dispose?.();
-    this._surfaceMap = new THREE.CanvasTexture(albedoCanvas);
-    this._surfaceMap.colorSpace = THREE.SRGBColorSpace;
-    this._surfaceMap.anisotropy = aniso;
-    this._surfaceMap.needsUpdate = true;
-
+    this._surfaceMap = makeCanvasTex(albedoData, true);
+    this._surfaceNormalMap?.dispose?.();
+    this._surfaceNormalMap = makeCanvasTex(normalData, false);
     this._surfaceBumpMap?.dispose?.();
-    this._surfaceBumpMap = new THREE.CanvasTexture(bumpCanvas);
-    this._surfaceBumpMap.anisotropy = aniso;
-    this._surfaceBumpMap.needsUpdate = true;
-
+    this._surfaceBumpMap = null;
     this._surfaceRoughMap?.dispose?.();
-    this._surfaceRoughMap = new THREE.CanvasTexture(roughCanvas);
-    this._surfaceRoughMap.anisotropy = aniso;
-    this._surfaceRoughMap.needsUpdate = true;
+    this._surfaceRoughMap = makeCanvasTex(roughData, false);
 
     const mat = this.terrainMesh.material;
     mat.map = this._surfaceMap;
-    mat.bumpMap = this._surfaceBumpMap;
-    // A finer texture resolves finer relief, so it can carry a slightly stronger
-    // bump without turning into aliasing noise.
-    mat.bumpScale = Math.max(2.2, (this._worldSpan || 2000) * 0.0028) * (TEX >= 1024 ? 1.25 : 1);
+    mat.normalMap = this._surfaceNormalMap;
+    const ns = TEX >= 1024 ? 1.15 : 0.95;
+    mat.normalScale.set(ns, ns);
+    mat.bumpMap = null;
     mat.roughnessMap = this._surfaceRoughMap;
     mat.roughness = 1.0;
     mat.vertexColors = false;
@@ -3581,83 +3290,19 @@ export class TerrainViewer {
     return normals;
   }
 
-  // Compute full geomorphological fields on the N×N grid:
-  //  • _slopeField: true world rise/run slope
-  //  • _aspectField: slope orientation (radians, 0 = north, π/2 = east)
-  //  • _curvatureField: multi-scale ridge/valley TPI in [-1, 1] (+ridge, -valley)
-  //  • _aoField: topographic valley ambient occlusion / sky-view openness [0.45, 1]
+  // Compute full hydrological geomorphology fields on the N×N grid:
+  //  • _slopeField, _aspectField, _curvatureField, _aoField
+  //  • _flowAccumField, _twiField, _talusField
   _computeGeomorphFields(field, bbox, N) {
-    const R = 6371000;
-    const toRad = Math.PI / 180;
-    const cy = (bbox.minLat + bbox.maxLat) / 2;
-    const dx = R * toRad * ((bbox.maxLng - bbox.minLng) / (N - 1)) * Math.cos(toRad * cy) || 1;
-    const dz = R * toRad * ((bbox.maxLat - bbox.minLat) / (N - 1)) || 1;
-    const cellScale = Math.max(4, Math.hypot(dx, dz));
-
-    const at = (i, j) => {
-      const ii = i < 0 ? 0 : (i >= N ? N - 1 : i);
-      const jj = j < 0 ? 0 : (j >= N ? N - 1 : j);
-      const v = field[ii][jj];
-      return this._isHole(v) ? null : v;
-    };
-
-    const slopes = [];
-    const aspects = [];
-    const curvs = [];
-    const aos = [];
-
-    for (let i = 0; i < N; i++) {
-      const sRow = new Array(N);
-      const aRow = new Array(N);
-      const cRow = new Array(N);
-      const oRow = new Array(N);
-      for (let j = 0; j < N; j++) {
-        const c = at(i, j);
-        const center = c == null ? 0 : c;
-        const hl = at(i, j - 1) ?? center;
-        const hr = at(i, j + 1) ?? center;
-        const hd = at(i - 1, j) ?? center;
-        const hu = at(i + 1, j) ?? center;
-        const gx = (hr - hl) / (2 * dx);
-        const gz = (hu - hd) / (2 * dz);
-        const slope = Math.hypot(gx, gz);
-        sRow[j] = slope;
-        aRow[j] = Math.atan2(-gx, -gz);
-
-        // Fine 1-ring mean vs meso 3-ring mean for Topographic Position Index (TPI).
-        const avg1 = (hl + hr + hd + hu) * 0.25;
-        const hll = at(i, j - 3) ?? center;
-        const hrr = at(i, j + 3) ?? center;
-        const hdd = at(i - 3, j) ?? center;
-        const huu = at(i + 3, j) ?? center;
-        const hdl = at(i - 2, j - 2) ?? center;
-        const hdr = at(i - 2, j + 2) ?? center;
-        const hul = at(i + 2, j - 2) ?? center;
-        const hur = at(i + 2, j + 2) ?? center;
-        const avg3 = (hll + hrr + hdd + huu + hdl + hdr + hul + hur) * 0.125;
-
-        const diffFine = (center - avg1) / (cellScale * 0.14);
-        const diffMeso = (center - avg3) / (cellScale * 0.36);
-        const curv = Math.max(-1, Math.min(1, diffFine * 0.55 + diffMeso * 0.45));
-        cRow[j] = curv;
-
-        // Valley cavity occlusion: concave ravines and steep gorge walls darken
-        // naturally while exposed ridges receive full sky illumination.
-        const cavity = Math.max(0, -curv);
-        const ao = Math.max(0.45, Math.min(1.0, 1.0 - cavity * 0.34 - Math.min(0.22, slope * 0.12)));
-        oRow[j] = ao;
-      }
-      slopes.push(sRow);
-      aspects.push(aRow);
-      curvs.push(cRow);
-      aos.push(oRow);
-    }
-
-    this._slopeField = slopes;
-    this._aspectField = aspects;
-    this._curvatureField = curvs;
-    this._aoField = aos;
-    return slopes;
+    const res = computeHydroGeomorphFields(field, bbox, N, (v) => this._isHole(v));
+    this._slopeField = res.slopes;
+    this._aspectField = res.aspects;
+    this._curvatureField = res.curvs;
+    this._aoField = res.aos;
+    this._flowAccumField = res.flowAccum;
+    this._twiField = res.twi;
+    this._talusField = res.talus;
+    return res.slopes;
   }
 
   // True-world slope magnitude (rise/run) per fine-field vertex, in the vertex
@@ -3748,79 +3393,28 @@ export class TerrainViewer {
     return this._field;
   }
 
-  // Sculpt realistic geomorphological micro-relief, hydrological river incisions,
-  // and forest canopy crown undulation onto `this._field` from `this._baseField`.
+  // Sculpt realistic geomorphological micro-relief, hydrological incisions,
+  // lake basin leveling, cliff escarpments, and forest canopy crown undulation.
   _sculptTerrainRelief(bbox) {
     const base = this._baseField;
     if (!base || !bbox) return;
-    const N = FIELD_SIZE;
-    const range = Math.max(10, this._fieldMaxV - this._fieldMinV);
-    const sub = this._subBiomeField;
-    const waterProx = this._waterDistField;
-
-    // Amplitude scales gently with terrain relief so micro-undulation adds visible
-    // 3D landform texture without unseating draped routes or contours.
-    const ridgeAmp = Math.min(6.5, Math.max(0.8, range * 0.0085));
-    const riverCarveAmp = Math.min(4.2, Math.max(0.6, range * 0.0055));
-    const canopyAmp = Math.min(2.8, Math.max(0.45, range * 0.0038));
-
-    let minV = Infinity;
-    let maxV = -Infinity;
-    for (let i = 0; i < N; i++) {
-      const v = i / (N - 1);
-      for (let j = 0; j < N; j++) {
-        const h0 = base[i][j];
-        if (this._isHole(h0)) {
-          this._field[i][j] = null;
-          continue;
-        }
-        const u = j / (N - 1);
-        // Fade micro-displacement near the outer border so boundary skirts stay clean.
-        const edgeFade = Math.min(1, Math.min(i, j, N - 1 - i, N - 1 - j) / 4);
-
-        // Local slope & Laplacian convexity from baseField.
-        const hl = base[i][Math.max(0, j - 1)] ?? h0;
-        const hr = base[i][Math.min(N - 1, j + 1)] ?? h0;
-        const hd = base[Math.max(0, i - 1)][j] ?? h0;
-        const hu = base[Math.min(N - 1, i + 1)][j] ?? h0;
-        const localGrad = Math.hypot(hr - hl, hu - hd) / Math.max(8, range * 0.04);
-        const slopeFactor = Math.max(0, Math.min(1, localGrad));
-        const lap = h0 - (hl + hr + hd + hu) * 0.25;
-
-        // 1) Multi-octave ridged micro-relief on mountain slopes and spurs:
-        //    accentuates secondary ridges, rock ribs and erosion gullies.
-        const ridged = TerrainViewer._ridgedFbm2D(u * 14 + 1.7, v * 14 + 3.1, 3) - 0.48;
-        const fineRib = (TerrainViewer._fbm2D(u * 32 + 5.2, v * 32 + 8.4, 2) - 0.5) * 0.45;
-        let dh = (ridged + fineRib) * ridgeAmp * (0.22 + 0.78 * slopeFactor) + Math.max(-1.5, Math.min(1.5, lap * 0.18));
-
-        // 2) OSM hydrological channel incision: rivers and streams sit in carved
-        //    topographic beds rather than floating on convex ground.
-        const wp = waterProx ? waterProx[i][j] : 0;
-        if (wp > 0.2) {
-          const carve = Math.pow((wp - 0.2) / 0.8, 1.35) * riverCarveAmp;
-          dh -= carve;
-        }
-
-        // 3) Forest canopy crown undulation from OSM forest/scrub & Satellite NDVI:
-        const sb = sub ? sub[i][j] : null;
-        const sat = this._sampleSatelliteAtUV(u, v);
-        let isForest = sb === 'forest' || sb === 'riparian';
-        if (!isForest && sb == null && sat && sat.exg > 0.18 && h0 < 3250) isForest = true;
-        if (isForest && wp < 0.55) {
-          const crownWave = Math.sin(TerrainViewer._valueNoise2D(u * 48, v * 48) * Math.PI);
-          dh += (crownWave - 0.35) * canopyAmp;
-        } else if (sb === 'urban') {
-          dh *= 0.25; // level urban ground
-        }
-
-        const hFinal = h0 + dh * edgeFade;
-        this._field[i][j] = hFinal;
-        if (hFinal < minV) minV = hFinal;
-        if (hFinal > maxV) maxV = hFinal;
-      }
-    }
-    if (Number.isFinite(minV)) this._fieldMinV = minV;
-    if (Number.isFinite(maxV)) this._fieldMaxV = maxV;
+    const res = sculptTerrainReliefData({
+      baseField: base,
+      outField: this._field,
+      N: FIELD_SIZE,
+      minV: this._fieldMinV,
+      maxV: this._fieldMaxV,
+      subBiomeField: this._subBiomeField,
+      waterDistField: this._waterDistField,
+      waterBasinElev: this._waterBasinField,
+      flatMask: this._flatMaskField,
+      cliffMask: this._cliffMaskField,
+      flowAccum: this._flowAccumField,
+      satImageData: this._satImageData,
+      isHole: (v) => this._isHole(v),
+    });
+    this._fieldMinV = res.minV;
+    this._fieldMaxV = res.maxV;
   }
 
   // Catmull-Rom (bicubic) sample of a grid at fractional coords; bilinear when
@@ -4860,6 +4454,9 @@ export class TerrainViewer {
     if (/^(cliff|ridge|arete)$/.test(tags.natural || '') && tags.area !== 'yes') {
       return { group: 'structure', kind: 'structure', cls: 'cliff' };
     }
+    if (tags.natural === 'earth_bank' || tags.man_made === 'embankment') {
+      return { group: 'structure', kind: 'structure', cls: 'embankment' };
+    }
 
     // Aerialway cable cars, gondolas, chairlifts & forestry zip-lines.
     const aw = tags.aerialway;
@@ -4888,6 +4485,20 @@ export class TerrainViewer {
     if (hw && tags.area !== 'yes') {
       const isBridge = !!(tags.bridge && tags.bridge !== 'no');
       const isTunnel = !!(tags.tunnel && tags.tunnel !== 'no' && tags.tunnel !== 'culvert');
+      if (hw === 'steps') {
+        return {
+          group: 'line', kind: 'road', cls: 'steps',
+          bridge: isBridge, bridgeType: isBridge ? String(tags.bridge) : null,
+          tunnel: isTunnel,
+        };
+      }
+      if (tags.bridge === 'boardwalk' || (/^(footway|path|track)$/.test(hw) && tags.surface === 'wood')) {
+        return {
+          group: 'line', kind: 'road', cls: 'boardwalk',
+          bridge: false, bridgeType: null,
+          tunnel: isTunnel,
+        };
+      }
       let cls = 'minor';
       if (/^(motorway|trunk|primary|secondary|tertiary)(_link)?$/.test(hw)) cls = 'major';
       else if (/^(residential|unclassified|service|living_street|road|pedestrian)$/.test(hw)) cls = 'minor';
@@ -4910,6 +4521,7 @@ export class TerrainViewer {
     }
 
     if (ww && !tags.tunnel) {
+      if (ww === 'rapids') return { group: 'line', kind: 'water', cls: 'rapids' };
       if (/^(river|canal)$/.test(ww)) return { group: 'line', kind: 'water', cls: 'river' };
       if (/^(stream|ditch|drain|brook)$/.test(ww)) return { group: 'line', kind: 'water', cls: 'stream' };
     }
@@ -4922,6 +4534,10 @@ export class TerrainViewer {
       return { group: 'area', kind: 'sport', cls: 'pitch', sport: tags.sport || tags.leisure };
     }
 
+    // Marina / boat basin
+    if (tags.leisure === 'marina') {
+      return { group: 'area', kind: 'water', cls: 'marina' };
+    }
     // 濕地 (沼澤 marsh / 潮間帶 intertidal flats) — a water-domain cover kept
     // visually distinct from open water, classified before water/green so it wins.
     if (tags.natural === 'wetland' || tags.natural === 'mud' || tags.natural === 'saltmarsh'
@@ -4950,10 +4566,19 @@ export class TerrainViewer {
     if (/^(farmland|farmyard|allotments|greenhouse_horticulture|paddy)$/.test(tags.landuse || '')) {
       return { group: 'area', kind: 'green', cls: 'farm' };
     }
-    if (/^(grass|meadow|village_green|recreation_ground|cemetery)$/.test(tags.landuse || '')
+    if (tags.landuse === 'cemetery' || tags.amenity === 'grave_yard') {
+      return { group: 'area', kind: 'green', cls: 'cemetery' };
+    }
+    if (/^(grass|meadow|village_green|recreation_ground)$/.test(tags.landuse || '')
       || /^(grassland|fell)$/.test(tags.natural || '')
       || /^(park|garden|nature_reserve|golf_course|recreation_ground|common)$/.test(tags.leisure || '')) {
       return { group: 'area', kind: 'green', cls: 'grass' };
+    }
+    if (tags.power === 'plant' && /^(solar|photovoltaic)$/.test(tags['plant:source'] || tags['generator:source'] || '')) {
+      return { group: 'area', kind: 'urban', cls: 'solar_farm' };
+    }
+    if (tags.amenity === 'parking' && tags.area !== 'no') {
+      return { group: 'area', kind: 'urban', cls: 'parking_lot' };
     }
     if (/^(bare_rock|scree|rock|cliff|reef)$/.test(tags.natural || '') || tags.landuse === 'quarry') {
       return { group: 'area', kind: 'waste', cls: 'rock' };
@@ -5030,6 +4655,28 @@ export class TerrainViewer {
     if (/^(camp_site|caravan_site)$/.test(tour || '') || tags.campsite) {
       return { cls: 'camp_site' };
     }
+
+    // Specific cultural/safety/utility landmarks classified before broader fallbacks.
+    if (mm === 'stupa' || bld === 'pagoda') return { cls: 'pagoda' };
+    if (mm === 'paifang' || hist === 'arch') return { cls: 'paifang' };
+    if (amen === 'fountain') return { cls: 'fountain' };
+    if (mm === 'cairn') return { cls: 'cairn' };
+    if (/^(phone|mountain_rescue|assembly_point)$/.test(tags.emergency || '')) return { cls: 'emergency_sos' };
+    if (amen === 'fire_station' || tags.emergency === 'fire_hydrant') return { cls: 'fire_station' };
+    if (amen === 'police') return { cls: 'police' };
+    if (amen === 'post_office' || amen === 'post_box') return { cls: 'post_office' };
+    if (amen === 'ferry_terminal' || leis === 'slipway') return { cls: 'ferry_terminal' };
+    if (/^(bicycle_rental|bicycle_repair_station)$/.test(amen || '')) return { cls: 'bicycle_station' };
+    if (/^(observatory|telescope|radar|satellite_dish)$/.test(mm || '')) return { cls: 'observatory' };
+    if (/^(substation|transformer)$/.test(tags.power || '')) return { cls: 'substation' };
+    if (/^(watermill|water_well|pumping_station)$/.test(mm || '')) return { cls: 'watermill' };
+    if (leis === 'bird_hide' || tour === 'wildlife_hide') return { cls: 'bird_hide' };
+    if (/^(library|community_centre|townhall|theatre)$/.test(amen || '') || tour === 'museum') return { cls: 'cultural_hall' };
+    if (tags.highway === 'traffic_signals') return { cls: 'traffic_signals' };
+    if (tags.railway === 'level_crossing') return { cls: 'level_crossing' };
+    if (mm === 'crane') return { cls: 'crane' };
+    if (hist === 'tomb') return { cls: 'tomb' };
+    if (/^(recycling|waste_disposal)$/.test(amen || '')) return { cls: 'recycling' };
 
     // Places of worship: Christian churches/chapels vs East Asian temples/shrines/torii.
     if ((amen === 'place_of_worship' && tags.religion === 'christian')
@@ -5158,10 +4805,12 @@ export class TerrainViewer {
   }
 
   // Architectural style archetype for an extruded building footprint so temples,
-  // churches, mountain huts and greenhouses get distinct diorama materials/roofs.
+  // pagodas, churches, mountain huts, barns, schools, commercial towers, stadiums
+  // and greenhouses get distinct diorama materials/roofs.
   static _buildingArch(tags) {
     if (!tags) return null;
     const bld = String(tags.building || tags['building:part'] || '').toLowerCase();
+    if (bld === 'pagoda' || tags.man_made === 'stupa') return 'pagoda';
     if ((tags.amenity === 'place_of_worship' && tags.religion === 'christian')
       || /^(church|cathedral|chapel)$/.test(bld)) {
       return 'church';
@@ -5173,6 +4822,10 @@ export class TerrainViewer {
       || /^(hut|cabin|shelter|pavilion)$/.test(bld)) {
       return 'hut';
     }
+    if (/^(barn|farm_auxiliary|stable|cowshed)$/.test(bld)) return 'barn';
+    if (/^(stadium|grandstand|sports_hall)$/.test(bld) || tags.leisure === 'stadium') return 'stadium';
+    if (/^(school|university|college|kindergarten)$/.test(tags.amenity || '') || /^(school|university|college)$/.test(bld)) return 'school';
+    if (/^(commercial|office|retail|hotel|supermarket)$/.test(bld)) return 'commercial';
     if (/^(greenhouse|glasshouse)$/.test(bld)) return 'greenhouse';
     if (/^(industrial|warehouse|manufacture|hangar)$/.test(bld)) return 'industrial';
     return null;
@@ -5348,18 +5001,20 @@ export class TerrainViewer {
       `way["aerialway"](${bb});` +
       `way["power"~"line|minor_line"](${bb});` +
       `way["waterway"](${bb});` +
-      `way["man_made"~"bridge|pier|breakwater|groyne|embankment|dyke|tower|mast|communications_tower|water_tower|storage_tank|silo|lighthouse|chimney|windmill|wind_pump|torii|pipeline|survey_point|monitoring_station|mineshaft|adit|greenhouse|flagpole"](${bb});` +
+      `way["man_made"~"bridge|pier|breakwater|groyne|embankment|dyke|tower|mast|communications_tower|water_tower|storage_tank|silo|lighthouse|chimney|windmill|wind_pump|torii|pipeline|survey_point|monitoring_station|mineshaft|adit|greenhouse|flagpole|stupa|paifang|telescope|radar|watermill|crane"](${bb});` +
       `way["barrier"~"city_wall|retaining_wall|wall|fence|hedge|guard_rail|handrail"](${bb});` +
       `way["natural"="tree_row"](${bb});` +
-      `way["historic"~"citywalls|castle|fort|bunker|ruins|city_gate|monument|memorial|archaeological_site|wayside_shrine"](${bb});` +
+      `way["natural"="earth_bank"](${bb});` +
+      `way["historic"~"citywalls|castle|fort|bunker|ruins|city_gate|monument|memorial|archaeological_site|wayside_shrine|tomb|arch"](${bb});` +
       `way["natural"~"water|wood|scrub|heath|grassland|wetland|mud|saltmarsh|bare_rock|scree|sand|shingle|cliff|ridge|arete|glacier|beach|reef"](${bb});` +
       `way["water"](${bb});` +
       `way["wetland"](${bb});` +
       `way["tidal"="yes"](${bb});` +
       `way["landuse"](${bb});` +
-      `way["leisure"~"park|garden|nature_reserve|golf_course|pitch|track|stadium|swimming_pool|recreation_ground|common|pavilion|picnic_table|playground|fitness_station"](${bb});` +
-      `way["tourism"~"alpine_hut|wilderness_hut|chalet|camp_site|caravan_site|viewpoint|attraction|artwork|picnic_site|information|hotel|hostel|guest_house|motel"](${bb});` +
-      `way["amenity"~"shelter|place_of_worship|parking|bus_station|drinking_water|fountain|public_bath|toilets|fuel|charging_station|hospital|clinic|school|university|college|ranger_station|restaurant|cafe|marketplace"](${bb});` +
+      `way["power"~"plant|substation"](${bb});` +
+      `way["leisure"~"park|garden|nature_reserve|golf_course|pitch|track|stadium|swimming_pool|recreation_ground|common|pavilion|picnic_table|playground|fitness_station|marina|bird_hide"](${bb});` +
+      `way["tourism"~"alpine_hut|wilderness_hut|chalet|camp_site|caravan_site|viewpoint|attraction|artwork|picnic_site|information|hotel|hostel|guest_house|motel|museum|wildlife_hide"](${bb});` +
+      `way["amenity"~"shelter|place_of_worship|parking|bus_station|drinking_water|fountain|public_bath|toilets|fuel|charging_station|hospital|clinic|school|university|college|ranger_station|restaurant|cafe|marketplace|grave_yard|fire_station|police|post_office|ferry_terminal|library|community_centre|townhall|theatre"](${bb});` +
       `way["aeroway"~"helipad|heliport|runway|taxiway|apron"](${bb});` +
       `way["building"](${bb});` +
       `way["building:part"](${bb});` +
@@ -5384,6 +5039,15 @@ export class TerrainViewer {
       `node["railway"~"station|halt|tram_stop|subway_entrance"](${bb});` +
       `node["aerialway"="station"](${bb});` +
       `node["aeroway"~"helipad|heliport"](${bb});` +
+      `node["emergency"~"phone|mountain_rescue|assembly_point|fire_hydrant"](${bb});` +
+      `node["amenity"~"fire_station|police|post_office|post_box|ferry_terminal|bicycle_rental|bicycle_repair_station|recycling|waste_disposal|library|community_centre|townhall|theatre"](${bb});` +
+      `node["man_made"~"stupa|paifang|telescope|radar|satellite_dish|watermill|water_well|pumping_station|crane"](${bb});` +
+      `node["leisure"~"marina|slipway|bird_hide"](${bb});` +
+      `node["tourism"~"museum|wildlife_hide"](${bb});` +
+      `node["highway"~"traffic_signals"](${bb});` +
+      `node["railway"~"level_crossing"](${bb});` +
+      `node["power"~"substation|transformer"](${bb});` +
+      `node["historic"~"tomb|arch"](${bb});` +
       `relation["natural"~"water|wetland|wood|glacier"](${bb});` +
       `relation["landuse"~"forest|reservoir|basin|grass|meadow|farmland|orchard|vineyard|aquaculture"](${bb});` +
       `relation["leisure"~"park|nature_reserve|pitch|stadium|golf_course"](${bb});` +
@@ -5640,7 +5304,7 @@ export class TerrainViewer {
       playground: '遊憩設施',
       bus_stop: '公車站',
     };
-    return names[cls] || null;
+    return names[cls] || EXTENDED_LANDMARK_META[cls]?.fallbackName || null;
   }
 
   // Build a stylized low-poly diorama 3D model for an OSM point landmark:
@@ -5661,6 +5325,10 @@ export class TerrainViewer {
   //   • fuel / solar / mine / monitoring / greenhouse — infrastructure & industry
   //   • flagpole / statue / playground — civic props
   _buildPointModel(cls, ms, realH, lat = 0, lon = 0) {
+    const kit = typeof this._ensureStyleKit === 'function' ? this._ensureStyleKit() : createClashStyleKit();
+    if (!Array.isArray(this._animatedDioramaProps)) this._animatedDioramaProps = [];
+    const ext = buildExtendedPointModel(cls, ms, realH, lat, lon, kit, this._animatedDioramaProps);
+    if (ext) return ext;
     const g = new THREE.Group();
     const add = (mesh, x = 0, y = 0, z = 0) => {
       mesh.position.set(x, y, z);
@@ -5832,151 +5500,139 @@ export class TerrainViewer {
     }
 
     if (cls === 'hut') {
-      // --- Alpine Mountain Hut / Wilderness Cabin (高山山屋／避難小屋) ---
-      const stoneMat = new THREE.MeshStandardMaterial({ color: 0x7a756e, roughness: 0.92, flatShading: true });
-      const logMat = new THREE.MeshStandardMaterial({ color: 0x9c6638, roughness: 0.82, flatShading: true });
-      const trimMat = new THREE.MeshStandardMaterial({ color: 0x59371b, roughness: 0.86, flatShading: true });
-      const roofMat = new THREE.MeshStandardMaterial({
-        color: seed < 0.5 ? 0x2b689c : 0xb83c32, roughness: 0.55, metalness: 0.25, flatShading: true,
-      });
-      const solarMat = new THREE.MeshStandardMaterial({ color: 0x1c355e, roughness: 0.25, metalness: 0.6, emissive: 0x09152b, emissiveIntensity: 0.25 });
-      const winMat = new THREE.MeshStandardMaterial({ color: 0xffe596, emissive: 0xffaa2b, emissiveIntensity: 0.9, roughness: 0.3 });
+      // --- Alpine Mountain Hut / Wilderness Cabin (Clash Royale diorama) ---
+      const stoneMat = kit.mats.stoneDark;
+      const logMat = kit.mats.wood;
+      const trimMat = kit.mats.woodDark;
+      const roofMat = seed < 0.5 ? kit.mats.roofBlue : kit.mats.roofTerracotta;
+      const solarMat = new THREE.MeshStandardMaterial({ color: 0x1c355e, roughness: 0.22, metalness: 0.62, emissive: 0x09152b, emissiveIntensity: 0.25 });
+      const winMat = kit.mats.glowWarm;
       const tankMat = new THREE.MeshStandardMaterial({ color: 0xd0d7de, roughness: 0.35, metalness: 0.65 });
 
       // Raised stone foundation + front timber porch deck.
-      add(new THREE.Mesh(new THREE.BoxGeometry(7.2 * ms, 1.2 * ms, 5.8 * ms), stoneMat), 0, 0.6 * ms, 0);
-      add(new THREE.Mesh(new THREE.BoxGeometry(6.2 * ms, 3.4 * ms, 4.4 * ms), logMat), 0, 2.9 * ms, -0.3 * ms);
-      // Gable pitched roof (2 sloped roof planes + ridge beam).
+      add(new THREE.Mesh(new THREE.BoxGeometry(7.4 * ms, 1.3 * ms, 6.0 * ms), stoneMat), 0, 0.65 * ms, 0);
+      add(new THREE.Mesh(new THREE.BoxGeometry(6.3 * ms, 3.5 * ms, 4.5 * ms), logMat), 0, 2.95 * ms, -0.3 * ms);
+      // Gable pitched roof (chunky overhanging shingled slopes + gold ridge cap).
       for (const sx of [-1, 1]) {
-        const rSlope = add(new THREE.Mesh(new THREE.BoxGeometry(4.2 * ms, 0.45 * ms, 5.4 * ms), roofMat), sx * 1.75 * ms, 5.45 * ms, -0.3 * ms);
+        const rSlope = add(new THREE.Mesh(new THREE.BoxGeometry(4.55 * ms, 0.5 * ms, 5.9 * ms), roofMat), sx * 1.8 * ms, 5.5 * ms, -0.3 * ms);
         rSlope.rotation.z = -sx * 0.52;
       }
-      // Rooftop solar panel array on the right slope.
-      const solar = add(new THREE.Mesh(new THREE.BoxGeometry(2.6 * ms, 0.18 * ms, 3.2 * ms), solarMat), 1.65 * ms, 5.75 * ms, -0.2 * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.5 * ms, 0.45 * ms, 6.0 * ms), kit.mats.gold), 0, 6.65 * ms, -0.3 * ms);
+      const solar = add(new THREE.Mesh(new THREE.BoxGeometry(2.6 * ms, 0.18 * ms, 3.2 * ms), solarMat), 1.65 * ms, 5.85 * ms, -0.2 * ms);
       solar.rotation.z = -0.52;
-      // Doorway + glowing warm cabin windows.
-      add(new THREE.Mesh(new THREE.BoxGeometry(1.3 * ms, 2.2 * ms, 0.25 * ms), trimMat), 0, 2.3 * ms, 1.92 * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(1.38 * ms, 2.25 * ms, 0.28 * ms), trimMat), 0, 2.35 * ms, 1.98 * ms);
       for (const sx of [-1, 1]) {
-        add(new THREE.Mesh(new THREE.BoxGeometry(1.15 * ms, 1.05 * ms, 0.25 * ms), winMat), sx * 1.95 * ms, 2.9 * ms, 1.92 * ms);
+        add(new THREE.Mesh(new THREE.BoxGeometry(1.22 * ms, 1.12 * ms, 0.28 * ms), winMat), sx * 1.98 * ms, 2.95 * ms, 1.98 * ms);
       }
-      // Side stainless rainwater harvesting tank.
       add(new THREE.Mesh(new THREE.CylinderGeometry(0.95 * ms, 0.95 * ms, 2.4 * ms, 10), tankMat), -3.9 * ms, 1.8 * ms, -0.6 * ms);
       return g;
     }
 
     if (cls === 'pavilion') {
       // --- Traditional Hexagonal Trail Pavilion / Gazebo (山林涼亭) ---
-      const stoneMat = new THREE.MeshStandardMaterial({ color: 0x969086, roughness: 0.9, flatShading: true });
-      const pillarMat = new THREE.MeshStandardMaterial({ color: 0xb3392b, roughness: 0.65, flatShading: true });
-      const roofMat = new THREE.MeshStandardMaterial({ color: 0x2c6b4f, roughness: 0.6, flatShading: true });
-      const goldMat = new THREE.MeshStandardMaterial({ color: 0xffcf40, roughness: 0.35, metalness: 0.6, emissive: 0x664400, emissiveIntensity: 0.3 });
+      const stoneMat = kit.mats.stone;
+      const pillarMat = kit.mats.crimson;
+      const roofMat = kit.mats.roofBlue;
+      const goldMat = kit.mats.gold;
 
-      add(new THREE.Mesh(new THREE.CylinderGeometry(3.8 * ms, 4.3 * ms, 1.1 * ms, 6), stoneMat), 0, 0.55 * ms, 0);
-      const colH = 3.8 * ms;
+      add(new THREE.Mesh(new THREE.CylinderGeometry(3.9 * ms, 4.45 * ms, 1.2 * ms, 6), stoneMat), 0, 0.6 * ms, 0);
+      const colH = 3.85 * ms;
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        add(new THREE.Mesh(new THREE.CylinderGeometry(0.28 * ms, 0.32 * ms, colH, 6), pillarMat), Math.cos(a) * 3.1 * ms, 1.1 * ms + colH / 2, Math.sin(a) * 3.1 * ms);
+        add(new THREE.Mesh(new THREE.CylinderGeometry(0.3 * ms, 0.35 * ms, colH, 8), pillarMat), Math.cos(a) * 3.1 * ms, 1.15 * ms + colH / 2, Math.sin(a) * 3.1 * ms);
       }
-      // Two-tiered hexagonal pagoda roof with upturned eaves.
-      add(new THREE.Mesh(new THREE.CylinderGeometry(1.8 * ms, 4.8 * ms, 1.6 * ms, 6), roofMat), 0, 1.1 * ms + colH + 0.7 * ms, 0);
-      add(new THREE.Mesh(new THREE.ConeGeometry(3.2 * ms, 1.9 * ms, 6), roofMat), 0, 1.1 * ms + colH + 2.2 * ms, 0);
-      add(new THREE.Mesh(new THREE.SphereGeometry(0.48 * ms, 8, 6), goldMat), 0, 1.1 * ms + colH + 3.3 * ms, 0);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(1.9 * ms, 5.1 * ms, 1.65 * ms, 6), roofMat), 0, 1.15 * ms + colH + 0.72 * ms, 0);
+      add(new THREE.Mesh(new THREE.ConeGeometry(3.45 * ms, 2.0 * ms, 6), roofMat), 0, 1.15 * ms + colH + 2.25 * ms, 0);
+      add(new THREE.Mesh(new THREE.SphereGeometry(0.52 * ms, 10, 8), goldMat), 0, 1.15 * ms + colH + 3.38 * ms, 0);
       return g;
     }
 
     if (cls === 'camp_site') {
-      // --- Expedition Campground: Geodesic Dome Tent + A-Frame Tent + Campfire (露營區) ---
-      const padMat = new THREE.MeshStandardMaterial({ color: 0x997048, roughness: 0.88, flatShading: true });
-      const tentOrange = new THREE.MeshStandardMaterial({ color: 0xf28c28, roughness: 0.62, emissive: 0x4a2205, emissiveIntensity: 0.25, flatShading: true });
-      const tentGreen = new THREE.MeshStandardMaterial({ color: 0x4b8b3b, roughness: 0.68, flatShading: true });
-      const doorMat = new THREE.MeshStandardMaterial({ color: 0x2b3440, roughness: 0.8, flatShading: true });
-      const stoneMat = new THREE.MeshStandardMaterial({ color: 0x78726a, roughness: 0.92, flatShading: true });
-      const fireMat = new THREE.MeshStandardMaterial({ color: 0xff6a00, emissive: 0xff4500, emissiveIntensity: 1.1, roughness: 0.2, flatShading: true });
-      const flameTipMat = new THREE.MeshStandardMaterial({ color: 0xffe042, emissive: 0xffbb00, emissiveIntensity: 1.1 });
+      // --- Expedition Campground: Geodesic Dome Tent + A-Frame Tent + Campfire ---
+      const padMat = kit.mats.wood;
+      const tentOrange = new THREE.MeshStandardMaterial({ color: 0xf59225, roughness: 0.56, emissive: 0x4a2205, emissiveIntensity: 0.25 });
+      const tentGreen = new THREE.MeshStandardMaterial({ color: 0x3ea642, roughness: 0.62 });
+      const doorMat = kit.mats.iron;
+      const stoneMat = kit.mats.stoneDark;
+      const fireMat = new THREE.MeshStandardMaterial({ color: 0xff6a00, emissive: 0xff4500, emissiveIntensity: 1.15, roughness: 0.2 });
+      const flameTipMat = new THREE.MeshStandardMaterial({ color: 0xffe042, emissive: 0xffbb00, emissiveIntensity: 1.2 });
 
-      // Timber camp deck pad.
-      add(new THREE.Mesh(new THREE.CylinderGeometry(5.2 * ms, 5.5 * ms, 0.55 * ms, 8), padMat), 0, 0.28 * ms, 0);
-      // Main geodesic dome tent (left-back).
-      const dome = add(new THREE.Mesh(new THREE.SphereGeometry(2.55 * ms, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), tentOrange), -1.6 * ms, 0.5 * ms, -0.8 * ms);
-      dome.scale.set(1.15, 0.95, 1.0);
-      const vest = add(new THREE.Mesh(new THREE.ConeGeometry(1.35 * ms, 1.8 * ms, 4), doorMat), -0.9 * ms, 1.2 * ms, 1.1 * ms);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(5.3 * ms, 5.65 * ms, 0.6 * ms, 8), padMat), 0, 0.3 * ms, 0);
+      const dome = add(new THREE.Mesh(new THREE.SphereGeometry(2.6 * ms, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), tentOrange), -1.6 * ms, 0.52 * ms, -0.8 * ms);
+      dome.scale.set(1.15, 0.96, 1.0);
+      const vest = add(new THREE.Mesh(new THREE.ConeGeometry(1.38 * ms, 1.85 * ms, 4), doorMat), -0.9 * ms, 1.25 * ms, 1.1 * ms);
       vest.rotation.y = Math.PI / 4;
-      // Secondary green A-frame pup tent (right-back).
-      const pup = add(new THREE.Mesh(new THREE.CylinderGeometry(1.4 * ms, 1.4 * ms, 3.0 * ms, 3), tentGreen), 2.2 * ms, 1.2 * ms, -0.7 * ms);
+      const pup = add(new THREE.Mesh(new THREE.CylinderGeometry(1.42 * ms, 1.42 * ms, 3.05 * ms, 3), tentGreen), 2.2 * ms, 1.25 * ms, -0.7 * ms);
       pup.rotation.z = Math.PI / 2;
       pup.rotation.y = -0.35;
-      // Stone-ring campfire in the foreground (+z).
       const fx = 0.6 * ms, fz = 2.4 * ms;
       for (let i = 0; i < 7; i++) {
         const a = (i / 7) * Math.PI * 2;
-        add(new THREE.Mesh(new THREE.DodecahedronGeometry(0.42 * ms, 0), stoneMat), fx + Math.cos(a) * 1.1 * ms, 0.65 * ms, fz + Math.sin(a) * 1.1 * ms);
+        add(new THREE.Mesh(new THREE.DodecahedronGeometry(0.44 * ms, 0), stoneMat), fx + Math.cos(a) * 1.1 * ms, 0.68 * ms, fz + Math.sin(a) * 1.1 * ms);
       }
-      add(new THREE.Mesh(new THREE.ConeGeometry(0.85 * ms, 1.9 * ms, 6), fireMat), fx, 1.45 * ms, fz);
-      add(new THREE.Mesh(new THREE.ConeGeometry(0.48 * ms, 1.3 * ms, 5), flameTipMat), fx, 2.1 * ms, fz);
+      const flameOuter = add(new THREE.Mesh(new THREE.ConeGeometry(0.88 * ms, 2.0 * ms, 7), fireMat), fx, 1.5 * ms, fz);
+      const flameInner = add(new THREE.Mesh(new THREE.ConeGeometry(0.5 * ms, 1.35 * ms, 6), flameTipMat), fx, 2.15 * ms, fz);
+      this._animatedDioramaProps.push(
+        { obj: flameOuter, type: 'flickerFlame', base: 1, amp: 0.14, speed: 9.0, phase: lat * 5 },
+        { obj: flameInner, type: 'flickerFlame', base: 1, amp: 0.2, speed: 12.0, phase: lon * 7 }
+      );
       return g;
     }
 
     if (cls === 'temple') {
-      // --- East Asian Temple / Shrine with Swallowtail Roof, Torii & Incense Cauldron (廟宇／神社) ---
-      const stoneMat = new THREE.MeshStandardMaterial({ color: 0xb8b2a8, roughness: 0.86, flatShading: true });
-      const redMat = new THREE.MeshStandardMaterial({ color: 0xc43628, roughness: 0.58, flatShading: true });
-      const wallMat = new THREE.MeshStandardMaterial({ color: 0xf2e6d0, roughness: 0.75, flatShading: true });
-      const roofMat = new THREE.MeshStandardMaterial({ color: 0xd98a26, roughness: 0.48, metalness: 0.2, flatShading: true });
-      const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd240, roughness: 0.3, metalness: 0.65, emissive: 0x664400, emissiveIntensity: 0.35 });
-      const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x8c6d3b, roughness: 0.45, metalness: 0.55 });
+      // --- East Asian Temple / Shrine with Swallowtail Gold Roof & Torii ---
+      const stoneMat = kit.mats.stone;
+      const redMat = kit.mats.crimson;
+      const wallMat = kit.mats.stucco;
+      const roofMat = kit.mats.roofGold;
+      const goldMat = kit.mats.gold;
+      const bronzeMat = kit.mats.brass;
 
-      // Stepped stone foundation terrace.
-      add(new THREE.Mesh(new THREE.BoxGeometry(7.6 * ms, 1.2 * ms, 6.4 * ms), stoneMat), 0, 0.6 * ms, -0.4 * ms);
-      // Main sanctuary hall + vermilion corner pillars.
-      add(new THREE.Mesh(new THREE.BoxGeometry(5.6 * ms, 3.4 * ms, 4.2 * ms), wallMat), 0, 2.9 * ms, -0.6 * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(7.8 * ms, 1.3 * ms, 6.6 * ms), stoneMat), 0, 0.65 * ms, -0.4 * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(5.7 * ms, 3.45 * ms, 4.3 * ms), wallMat), 0, 2.95 * ms, -0.6 * ms);
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          add(new THREE.Mesh(new THREE.CylinderGeometry(0.32 * ms, 0.36 * ms, 3.6 * ms, 8), redMat), sx * 2.85 * ms, 3.0 * ms, -0.6 * ms + sz * 2.1 * ms);
+          add(new THREE.Mesh(new THREE.CylinderGeometry(0.34 * ms, 0.38 * ms, 3.65 * ms, 8), redMat), sx * 2.88 * ms, 3.05 * ms, -0.6 * ms + sz * 2.12 * ms);
         }
       }
-      // Double-tiered hipped palace roof + swallowtail ridge beam (燕尾脊).
-      const r1 = add(new THREE.Mesh(new THREE.ConeGeometry(4.9 * ms, 1.8 * ms, 4), roofMat), 0, 5.3 * ms, -0.6 * ms);
+      const r1 = add(new THREE.Mesh(new THREE.ConeGeometry(5.2 * ms, 1.9 * ms, 4), roofMat), 0, 5.38 * ms, -0.6 * ms);
       r1.rotation.y = Math.PI / 4;
-      r1.scale.set(1.15, 1.0, 0.92);
-      const r2 = add(new THREE.Mesh(new THREE.ConeGeometry(3.6 * ms, 1.7 * ms, 4), roofMat), 0, 6.7 * ms, -0.6 * ms);
+      r1.scale.set(1.18, 1.0, 0.94);
+      const r2 = add(new THREE.Mesh(new THREE.ConeGeometry(3.85 * ms, 1.8 * ms, 4), roofMat), 0, 6.82 * ms, -0.6 * ms);
       r2.rotation.y = Math.PI / 4;
-      r2.scale.set(1.15, 1.0, 0.92);
-      add(new THREE.Mesh(new THREE.BoxGeometry(5.2 * ms, 0.45 * ms, 0.45 * ms), goldMat), 0, 7.55 * ms, -0.6 * ms);
+      r2.scale.set(1.18, 1.0, 0.94);
+      add(new THREE.Mesh(new THREE.BoxGeometry(5.4 * ms, 0.48 * ms, 0.48 * ms), goldMat), 0, 7.68 * ms, -0.6 * ms);
       for (const sx of [-1, 1]) {
-        const tail = add(new THREE.Mesh(new THREE.ConeGeometry(0.45 * ms, 1.3 * ms, 4), goldMat), sx * 2.7 * ms, 7.95 * ms, -0.6 * ms);
+        const tail = add(new THREE.Mesh(new THREE.ConeGeometry(0.48 * ms, 1.38 * ms, 4), goldMat), sx * 2.8 * ms, 8.08 * ms, -0.6 * ms);
         tail.rotation.z = -sx * 0.45;
       }
-      // Forecourt bronze incense burner (香爐) + entrance torii/archway.
-      add(new THREE.Mesh(new THREE.CylinderGeometry(0.75 * ms, 0.6 * ms, 1.2 * ms, 8), bronzeMat), 0, 1.8 * ms, 1.8 * ms);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.78 * ms, 0.62 * ms, 1.25 * ms, 8), bronzeMat), 0, 1.85 * ms, 1.8 * ms);
       for (const sx of [-1, 1]) {
-        add(new THREE.Mesh(new THREE.CylinderGeometry(0.24 * ms, 0.28 * ms, 3.4 * ms, 6), redMat), sx * 1.8 * ms, 2.4 * ms, 3.1 * ms);
+        add(new THREE.Mesh(new THREE.CylinderGeometry(0.26 * ms, 0.3 * ms, 3.5 * ms, 8), redMat), sx * 1.82 * ms, 2.45 * ms, 3.1 * ms);
       }
-      add(new THREE.Mesh(new THREE.BoxGeometry(4.6 * ms, 0.38 * ms, 0.45 * ms), redMat), 0, 4.15 * ms, 3.1 * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(4.8 * ms, 0.42 * ms, 0.48 * ms), redMat), 0, 4.22 * ms, 3.1 * ms);
       return g;
     }
 
     if (cls === 'church') {
-      // --- Christian Church / Chapel with Bell Tower Spire & Cross (教堂) ---
-      const wallMat = new THREE.MeshStandardMaterial({ color: 0xeae3d5, roughness: 0.78, flatShading: true });
-      const plinthMat = new THREE.MeshStandardMaterial({ color: 0x8a8378, roughness: 0.9, flatShading: true });
-      const roofMat = new THREE.MeshStandardMaterial({ color: 0x45586e, roughness: 0.65, flatShading: true });
-      const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd240, roughness: 0.3, metalness: 0.7, emissive: 0x664400, emissiveIntensity: 0.35 });
-      const glassMat = new THREE.MeshStandardMaterial({ color: 0x7cc4ff, emissive: 0x3b82f6, emissiveIntensity: 0.65, roughness: 0.25 });
+      // --- Christian Church / Chapel with Bell Tower Spire & Cross ---
+      const wallMat = kit.mats.stucco;
+      const plinthMat = kit.mats.stoneDark;
+      const roofMat = kit.mats.roofSlate;
+      const goldMat = kit.mats.gold;
+      const glassMat = kit.mats.glowCyan;
 
-      add(new THREE.Mesh(new THREE.BoxGeometry(5.4 * ms, 1.0 * ms, 7.2 * ms), plinthMat), 0, 0.5 * ms, 0);
-      // Main nave body + pitched roof.
-      add(new THREE.Mesh(new THREE.BoxGeometry(4.6 * ms, 3.8 * ms, 6.2 * ms), wallMat), 0, 2.9 * ms, -0.3 * ms);
-      const naveRoof = add(new THREE.Mesh(new THREE.CylinderGeometry(2.7 * ms, 2.7 * ms, 6.5 * ms, 3), roofMat), 0, 5.6 * ms, -0.3 * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(5.6 * ms, 1.1 * ms, 7.4 * ms), plinthMat), 0, 0.55 * ms, 0);
+      add(new THREE.Mesh(new THREE.BoxGeometry(4.7 * ms, 3.85 * ms, 6.3 * ms), wallMat), 0, 2.95 * ms, -0.3 * ms);
+      const naveRoof = add(new THREE.Mesh(new THREE.CylinderGeometry(2.85 * ms, 2.85 * ms, 6.7 * ms, 3), roofMat), 0, 5.7 * ms, -0.3 * ms);
       naveRoof.rotation.x = Math.PI / 2;
-      // Front bell tower + tall pointed spire + rose window.
       const tz = 2.2 * ms;
-      add(new THREE.Mesh(new THREE.BoxGeometry(2.6 * ms, 7.2 * ms, 2.6 * ms), wallMat), 0, 4.6 * ms, tz);
-      const spire = add(new THREE.Mesh(new THREE.ConeGeometry(1.95 * ms, 4.6 * ms, 4), roofMat), 0, 10.5 * ms, tz);
+      add(new THREE.Mesh(new THREE.BoxGeometry(2.7 * ms, 7.3 * ms, 2.7 * ms), wallMat), 0, 4.65 * ms, tz);
+      const spire = add(new THREE.Mesh(new THREE.ConeGeometry(2.08 * ms, 4.8 * ms, 4), roofMat), 0, 10.65 * ms, tz);
       spire.rotation.y = Math.PI / 4;
-      add(new THREE.Mesh(new THREE.CylinderGeometry(0.65 * ms, 0.65 * ms, 0.25 * ms, 12), glassMat), 0, 5.2 * ms, tz + 1.32 * ms).rotation.x = Math.PI / 2;
-      // Golden cross finial at the apex of the spire.
-      add(new THREE.Mesh(new THREE.BoxGeometry(0.24 * ms, 1.8 * ms, 0.24 * ms), goldMat), 0, 13.4 * ms, tz);
-      add(new THREE.Mesh(new THREE.BoxGeometry(1.15 * ms, 0.24 * ms, 0.24 * ms), goldMat), 0, 13.6 * ms, tz);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.7 * ms, 0.7 * ms, 0.28 * ms, 12), glassMat), 0, 5.25 * ms, tz + 1.38 * ms).rotation.x = Math.PI / 2;
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.28 * ms, 1.9 * ms, 0.28 * ms), goldMat), 0, 13.55 * ms, tz);
+      add(new THREE.Mesh(new THREE.BoxGeometry(1.22 * ms, 0.28 * ms, 0.28 * ms), goldMat), 0, 13.75 * ms, tz);
       return g;
     }
 
@@ -6124,11 +5780,11 @@ export class TerrainViewer {
     if (cls === 'lighthouse') {
       // --- Coastal Diorama Lighthouse & Keeper's Cottage (海岸燈塔) ---
       const h = Math.max(14 * ms, Math.min(Number.isFinite(realH) && realH > 0 ? realH * ms * 0.32 : 18 * ms, 30 * ms));
-      const rockMat = new THREE.MeshStandardMaterial({ color: 0x706c66, roughness: 0.92, flatShading: true });
-      const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf5f5f2, roughness: 0.65, flatShading: true });
-      const redMat = new THREE.MeshStandardMaterial({ color: 0xd43737, roughness: 0.62, flatShading: true });
-      const ironMat = new THREE.MeshStandardMaterial({ color: 0x2c323b, roughness: 0.55, metalness: 0.4 });
-      const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff5b8, emissive: 0xffc83b, emissiveIntensity: 1.05, roughness: 0.2 });
+      const rockMat = kit.mats.stoneDark;
+      const whiteMat = kit.mats.stucco;
+      const redMat = kit.mats.crimson;
+      const ironMat = kit.mats.iron;
+      const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff5b8, emissive: 0xffc83b, emissiveIntensity: 1.15, roughness: 0.18 });
 
       // Octagonal coastal bastion base.
       const baseH = 2.0 * ms;
@@ -6153,7 +5809,8 @@ export class TerrainViewer {
       const galleryY = baseH + shaftH;
       // Corbelled dark-iron gallery deck + lantern room + cupola dome.
       add(new THREE.Mesh(new THREE.CylinderGeometry(2.05 * ms, 1.5 * ms, 0.75 * ms, 12), ironMat), 0, galleryY + 0.35 * ms, 0);
-      add(new THREE.Mesh(new THREE.CylinderGeometry(1.35 * ms, 1.35 * ms, 1.8 * ms, 12), lampMat), 0, galleryY + 1.6 * ms, 0);
+      const lhLamp = add(new THREE.Mesh(new THREE.CylinderGeometry(1.35 * ms, 1.35 * ms, 1.8 * ms, 12), lampMat), 0, galleryY + 1.6 * ms, 0);
+      this._animatedDioramaProps.push({ obj: lhLamp, type: 'pulseEmissive', base: 1.0, amp: 0.55, speed: 3.2, phase: lat * 4 });
       add(new THREE.Mesh(new THREE.ConeGeometry(1.7 * ms, 1.6 * ms, 12), redMat), 0, galleryY + 3.2 * ms, 0);
       add(new THREE.Mesh(new THREE.SphereGeometry(0.35 * ms, 8, 6), ironMat), 0, galleryY + 4.1 * ms, 0);
       return g;
@@ -6297,28 +5954,28 @@ export class TerrainViewer {
     }
 
     if (cls === 'castle') {
-      // --- Historic Stone Fortress / Bastion with Battlements & Watchtower (古蹟城堡／砲台) ---
-      const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9c9488, roughness: 0.88, flatShading: true });
-      const stoneDark = new THREE.MeshStandardMaterial({ color: 0x6e685f, roughness: 0.92, flatShading: true });
-      const gateMat = new THREE.MeshStandardMaterial({ color: 0x3b2818, roughness: 0.9 });
-      const flagMat = new THREE.MeshStandardMaterial({ color: 0xd93829, emissive: 0x3d0a05, emissiveIntensity: 0.28, side: THREE.DoubleSide });
+      // --- Historic Stone Fortress / Bastion (Clash Royale Royal Tower vibe) ---
+      const stoneMat = kit.mats.stone;
+      const stoneDark = kit.mats.stoneDark;
+      const gateMat = kit.mats.woodDark;
+      const flagMat = kit.mats.crimson;
 
-      // Main battered bastion wall + arched gate.
-      add(new THREE.Mesh(new THREE.BoxGeometry(7.2 * ms, 3.8 * ms, 5.6 * ms), stoneMat), 0, 1.9 * ms, 0);
-      add(new THREE.Mesh(new THREE.BoxGeometry(1.8 * ms, 2.4 * ms, 0.4 * ms), gateMat), 0, 1.2 * ms, 2.75 * ms);
-      // Crenelated merlon battlements along the front & back parapet.
-      for (const sx of [-2.7, -0.9, 0.9, 2.7]) {
-        for (const sz of [-2.4, 2.4]) {
-          add(new THREE.Mesh(new THREE.BoxGeometry(1.05 * ms, 0.85 * ms, 0.65 * ms), stoneDark), sx * ms, 4.2 * ms, sz * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(7.6 * ms, 4.0 * ms, 6.0 * ms), stoneMat), 0, 2.0 * ms, 0);
+      add(new THREE.Mesh(new THREE.BoxGeometry(2.0 * ms, 2.6 * ms, 0.48 * ms), gateMat), 0, 1.3 * ms, 2.95 * ms);
+      add(new THREE.Mesh(new THREE.BoxGeometry(2.4 * ms, 0.4 * ms, 0.6 * ms), kit.mats.gold), 0, 2.75 * ms, 2.95 * ms);
+      for (const sx of [-2.8, -0.95, 0.95, 2.8]) {
+        for (const sz of [-2.55, 2.55]) {
+          add(new THREE.Mesh(new THREE.BoxGeometry(1.12 * ms, 0.95 * ms, 0.72 * ms), stoneDark), sx * ms, 4.42 * ms, sz * ms);
         }
       }
-      // Corner cylindrical keep / watchtower turret + heritage pennant.
-      const tx = -2.2 * ms, tz = -1.6 * ms;
-      add(new THREE.Mesh(new THREE.CylinderGeometry(1.65 * ms, 1.85 * ms, 6.8 * ms, 8), stoneDark), tx, 3.4 * ms, tz);
-      add(new THREE.Mesh(new THREE.CylinderGeometry(1.9 * ms, 1.7 * ms, 0.9 * ms, 8), stoneMat), tx, 7.1 * ms, tz);
-      add(new THREE.Mesh(new THREE.CylinderGeometry(0.14 * ms, 0.14 * ms, 3.2 * ms, 6), stoneMat), tx, 8.9 * ms, tz);
-      const flag = add(new THREE.Mesh(new THREE.ConeGeometry(0.95 * ms, 2.4 * ms, 4), flagMat), tx + 1.2 * ms, 9.8 * ms, tz);
+      const tx = -2.3 * ms, tz = -1.7 * ms;
+      add(new THREE.Mesh(new THREE.CylinderGeometry(1.72 * ms, 1.98 * ms, 7.0 * ms, 8), stoneDark), tx, 3.5 * ms, tz);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(2.08 * ms, 1.82 * ms, 1.0 * ms, 8), stoneMat), tx, 7.35 * ms, tz);
+      add(new THREE.Mesh(new THREE.ConeGeometry(2.15 * ms, 2.2 * ms, 8), kit.mats.roofBlue), tx, 8.95 * ms, tz);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.16 * ms, 0.16 * ms, 2.4 * ms, 6), kit.mats.gold), tx, 10.7 * ms, tz);
+      const flag = add(new THREE.Mesh(new THREE.ConeGeometry(0.95 * ms, 2.45 * ms, 4), flagMat), tx + 1.2 * ms, 11.4 * ms, tz);
       flag.rotation.z = -Math.PI / 2;
+      this._animatedDioramaProps.push({ obj: flag, type: 'swayY', base: 0, amp: 0.22, speed: 3.4, phase: lon * 5 });
       return g;
     }
 
@@ -6934,17 +6591,42 @@ export class TerrainViewer {
     // Sculpt OSM hydrological channel incisions, forest canopy relief, and land-cover
     // surface textures first so all draped lines, polygons, and buildings sit flush
     // on the updated terrain surface.
-    this._applyLandCoverColors(data.areas, data.buildings, bbox, data.lines);
+    this._applyLandCoverColors(data.areas, data.buildings, bbox, data.lines, data.structures);
 
-    if (this.featureGroup) this.scene.remove(this.featureGroup);
-    if (this.featureLabelGroup) this.scene.remove(this.featureLabelGroup);
-    if (this.landmarkGroup) this.scene.remove(this.landmarkGroup);
+    const disposeGroup = (grp) => {
+      if (!grp) return;
+      this.scene.remove(grp);
+      grp.traverse((child) => {
+        if (child.isSprite) {
+          this._labelSprites = this._labelSprites.filter((s) => s !== child);
+          this._marqueeLabels = this._marqueeLabels.filter((s) => s !== child);
+        }
+        if (child.geometry) child.geometry.dispose();
+        if (child.material) {
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const m of mats) {
+            this._lineMaterials = this._lineMaterials.filter((lm) => lm !== m);
+            if (!m || m.userData?.sharedStyle) continue;
+            if (m.map && !m.map.userData?.sharedStyle) m.map.dispose();
+            if (m.normalMap && !m.normalMap.userData?.sharedStyle) m.normalMap.dispose();
+            if (m.bumpMap && !m.bumpMap.userData?.sharedStyle) m.bumpMap.dispose();
+            if (m.roughnessMap && !m.roughnessMap.userData?.sharedStyle) m.roughnessMap.dispose();
+            m.dispose?.();
+          }
+        }
+      });
+    };
+    disposeGroup(this.featureGroup);
+    disposeGroup(this.featureLabelGroup);
+    disposeGroup(this.landmarkGroup);
     this._featurePickables = [];
 
+    const kit = this._ensureStyleKit();
     this.featureGroup = new THREE.Group();
     this.featureLabelGroup = new THREE.Group();
     this.landmarkGroup = new THREE.Group();
     this._windTurbineRotors = [];
+    this._animatedDioramaProps = [];
     this.scene.add(this.featureGroup);
     this.scene.add(this.featureLabelGroup);
     this.scene.add(this.landmarkGroup);
@@ -6968,8 +6650,11 @@ export class TerrainViewer {
       major:      { color: 0xf4b942, width: 3.1, opacity: 0.96, lift: baseLift * 1.65, casingColor: 0x4a4035, casingWidth: 4.8, casingOpacity: 0.78 },
       minor:      { color: 0xf0eadc, width: 2.1, opacity: 0.92, lift: baseLift * 1.45, casingColor: 0x5c5346, casingWidth: 3.4, casingOpacity: 0.72 },
       trail:      { color: 0xd9924c, width: 1.65, opacity: 0.88, lift: baseLift * 1.32, casingColor: 0x6b4423, casingWidth: 2.7, casingOpacity: 0.65 },
+      steps:      { color: 0xd6cfc2, width: 1.9, opacity: 0.94, lift: baseLift * 1.38, casingColor: 0x57534e, casingWidth: 3.1, casingOpacity: 0.72 },
+      boardwalk:  { color: 0xb07d4f, width: 2.0, opacity: 0.92, lift: baseLift * 1.42, casingColor: 0x5c3c22, casingWidth: 3.2, casingOpacity: 0.7 },
       river:      { color: 0x3db5ff, width: 2.9, opacity: 0.94, lift: baseLift * 0.95, casingColor: 0x1b5c8f, casingWidth: 4.5, casingOpacity: 0.78 },
       stream:     { color: 0x7dd0ff, width: 1.75, opacity: 0.88, lift: baseLift * 0.92, casingColor: 0x266da1, casingWidth: 2.7, casingOpacity: 0.68 },
+      rapids:     { color: 0xe0f2fe, width: 2.8, opacity: 0.96, lift: baseLift * 1.0, casingColor: 0x0284c7, casingWidth: 4.6, casingOpacity: 0.85 },
       railway:    { color: 0xd8dfe8, width: 2.0, opacity: 0.95, lift: baseLift * 1.58, casingColor: 0x4a3b2e, casingWidth: 4.2, casingOpacity: 0.85 },
       aerialway:  { color: 0x334155, width: 1.6, opacity: 0.92, lift: baseLift * 1.5 + 14 * ms, casingColor: null },
       power_line: { color: 0x94a3b8, width: 1.15, opacity: 0.68, lift: baseLift * 1.5 + 16 * ms, casingColor: null },
@@ -6979,6 +6664,16 @@ export class TerrainViewer {
     const tunnelVerts = [];
     const bridgeParapetVerts = [];
     const railSleeperVerts = [];
+    const boardwalkRailVerts = [];
+    const stepEdgeVerts = [];
+    const linearShared = {};
+    const powerLineCounter = { count: 0 };
+    const existingPowerCells = new Set();
+    for (const pt of (data.points || [])) {
+      if (pt.cls === 'power_tower' && Number.isFinite(pt.lat) && Number.isFinite(pt.lon)) {
+        existingPowerCells.add(`${Math.round(pt.lat * 3000)},${Math.round(pt.lon * 3000)}`);
+      }
+    }
     const drapeLine = (pts, lift) => {
       const out = [];
       for (let i = 0; i < pts.length - 1; i++) {
@@ -6998,13 +6693,13 @@ export class TerrainViewer {
       if (name) labelCands.push({ name, pos, color, pri, key: key || name, detail });
     };
 
-    const bridgePierMat = new THREE.MeshStandardMaterial({ color: 0x8d959e, roughness: 0.82, metalness: 0.08, flatShading: true });
-    const bridgeTowerMat = new THREE.MeshStandardMaterial({ color: 0xc84b31, roughness: 0.62, metalness: 0.22, flatShading: true });
-    const portalStoneMat = new THREE.MeshStandardMaterial({ color: 0x767b82, roughness: 0.88, metalness: 0.05, flatShading: true });
-    const portalDarkMat = new THREE.MeshStandardMaterial({ color: 0x16191d, roughness: 0.95, metalness: 0, flatShading: true });
-    const gondolaBodyMat = new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.55, metalness: 0.15, flatShading: true });
-    const gondolaGlassMat = new THREE.MeshStandardMaterial({ color: 0x90e0ef, roughness: 0.25, metalness: 0.25, flatShading: true });
-    const pylonSteelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.6, metalness: 0.3, flatShading: true });
+    const bridgePierMat = kit.mats.stoneDark;
+    const bridgeTowerMat = kit.mats.crimson;
+    const portalStoneMat = kit.mats.stone;
+    const portalDarkMat = new THREE.MeshStandardMaterial({ color: 0x16191d, roughness: 0.95, metalness: 0 });
+    const gondolaBodyMat = kit.mats.crimson;
+    const gondolaGlassMat = kit.mats.glowCyan;
+    const pylonSteelMat = kit.mats.iron;
 
     let bridgePierCount = 0;
     let tunnelPortalCount = 0;
@@ -7131,6 +6826,24 @@ export class TerrainViewer {
             }
           }
 
+          // 3D Steps / Boardwalk trail structures
+          if (ln.cls === 'steps' || ln.cls === 'boardwalk') {
+            buildLinearBoardwalkOrSteps(
+              w,
+              ln.cls,
+              ms,
+              this.featureGroup,
+              ln.cls === 'steps' ? stepEdgeVerts : boardwalkRailVerts,
+              linearShared,
+              kit
+            );
+          }
+
+          // Automatic steel lattice pylons along power=line ways
+          if (ln.cls === 'power_line') {
+            buildPowerLinePylons(w, run, ms, this.featureGroup, existingPowerCells, powerLineCounter, linearShared, kit);
+          }
+
           // 3D Aerialway: support pylons + suspended gondola cabins along the cable
           if (ln.cls === 'aerialway' && aerialPylonCount < 50) {
             const cableH = 14 * ms;
@@ -7219,21 +6932,24 @@ export class TerrainViewer {
     addLinePass(tunnelVerts, 0x94a3b8, 2.0, 0.52);
     addLinePass(bridgeParapetVerts, 0xe2e8f0, 1.5, 0.88);
     addLinePass(railSleeperVerts, 0x5c4033, 2.2, 0.88);
+    addLinePass(boardwalkRailVerts, 0x7a4e28, 1.35, 0.86);
+    addLinePass(stepEdgeVerts, 0x6b655c, 1.4, 0.72);
 
     // ----- 3D Civil & Natural Linear/Polygon Structures -----
     // dams / piers / breakwaters / masonry walls / cliffs, plus the light boundary
     // structures that give a cultivated landscape its grain: post-and-rail fences,
     // clipped hedgerows, planted tree rows and surface pipelines.
     const structMaterials = {
-      dam:        new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.78, metalness: 0.08, flatShading: true, side: THREE.DoubleSide }),
-      pier:       new THREE.MeshStandardMaterial({ color: 0x9c7a54, roughness: 0.85, metalness: 0.04, flatShading: true, side: THREE.DoubleSide }),
-      breakwater: new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.92, metalness: 0.04, flatShading: true, side: THREE.DoubleSide }),
-      wall:       new THREE.MeshStandardMaterial({ color: 0xa89f91, roughness: 0.88, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
+      dam:        kit.mats.stoneDark,
+      pier:       kit.mats.wood,
+      breakwater: kit.mats.stoneDark,
+      wall:       kit.mats.stone,
       cliff:      new THREE.MeshStandardMaterial({ color: 0x736b60, roughness: 0.92, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
-      fence:      new THREE.MeshStandardMaterial({ color: 0x8a7f6d, roughness: 0.86, metalness: 0.06, flatShading: true, side: THREE.DoubleSide }),
-      hedge:      new THREE.MeshStandardMaterial({ color: 0x3f7336, roughness: 0.9, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
-      tree_row:   new THREE.MeshStandardMaterial({ color: 0x2f6b2b, roughness: 0.86, metalness: 0.02, flatShading: true }),
-      pipeline:   new THREE.MeshStandardMaterial({ color: 0xb8bfc6, roughness: 0.42, metalness: 0.55, flatShading: true }),
+      embankment: new THREE.MeshStandardMaterial({ color: 0x8b7e66, roughness: 0.92, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
+      fence:      kit.mats.woodDark,
+      hedge:      kit.mats.foliage,
+      tree_row:   kit.mats.foliageDark,
+      pipeline:   kit.mats.iron,
     };
     const rowTrunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4728, roughness: 0.9, flatShading: true });
     const STRUCT_CFG = {
@@ -7242,13 +6958,14 @@ export class TerrainViewer {
       breakwater: { halfW: 2.2 * ms,  h: 3.2 * ms },
       wall:       { halfW: 0.75 * ms, h: 2.4 * ms },
       cliff:      { halfW: 0.75 * ms, h: 2.4 * ms },
+      embankment: { halfW: 1.9 * ms,  h: 2.6 * ms },
       fence:      { halfW: 0.1 * ms,  h: 1.7 * ms },
       hedge:      { halfW: 0.85 * ms, h: 1.9 * ms },
       tree_row:   { halfW: 0.5 * ms,  h: 1.0 * ms },
       pipeline:   { halfW: 0.5 * ms,  h: 1.2 * ms },
     };
     const STRUCT_CATEGORY = {
-      dam: '水壩 / 水利設施', cliff: '懸崖 / 斷崖', pier: '碼頭',
+      dam: '水壩 / 水利設施', cliff: '懸崖 / 斷崖', embankment: '堤防 / 土堤', pier: '碼頭',
       breakwater: '防波堤 / 堤岸', wall: '牆垣 / 石牆',
       fence: '圍籬 / 護欄', hedge: '樹籬', tree_row: '行道樹 / 防風林',
       pipeline: '管線',
@@ -7466,28 +7183,43 @@ export class TerrainViewer {
 
     // ----- Land cover & civic grounds (water, wetland, swimming pools, sports pitches) -----
     const AREA_STYLE = {
-      water:   { color: 0x2482d6, opacity: 0.76, roughness: 0.25, metalness: 0.15, outline: 0x8ad4ff, outlineW: 1.9, lift: baseLift * 0.65, labelColor: 0x9fd8ff, pri: 0 },
-      wetland: { color: 0x468972, opacity: 0.58, roughness: 0.68, metalness: 0.04, outline: 0x9be2c8, outlineW: 1.5, lift: baseLift * 0.58, labelColor: 0xade8cf, pri: 1 },
-      pool:    { color: 0x22d3ee, opacity: 0.86, roughness: 0.18, metalness: 0.2,  outline: 0xf8fafc, outlineW: 2.1, lift: baseLift * 1.15, labelColor: 0xa5f3fc, pri: 3 },
-      pitch:   { color: 0x2ea043, opacity: 0.82, roughness: 0.72, metalness: 0.02, outline: 0xffffff, outlineW: 1.8, lift: baseLift * 1.12, labelColor: 0xbbf7d0, pri: 4 },
-      forest:  { labelColor: 0x9be07a, pri: 2 },
-      scrub:   { labelColor: 0xb6e488, pri: 2 },
-      orchard: { labelColor: 0xd7ee8e, pri: 3 },
-      farm:    { labelColor: 0xe3efa0, pri: 3 },
-      grass:   { labelColor: 0xc7f29a, pri: 2 },
-      glacier: { labelColor: 0xe6f3ff, pri: 2 },
-      rock:    { labelColor: 0xd9d2c7, pri: 4 },
-      sand:    { labelColor: 0xf0deb4, pri: 4 },
-      waste:   { labelColor: 0xe6d3a0, pri: 4 },
-      urban:   { labelColor: 0xe2dccf, pri: 5 },
+      water:       { color: 0x2482d6, opacity: 0.76, roughness: 0.25, metalness: 0.15, outline: 0x8ad4ff, outlineW: 1.9, lift: baseLift * 0.65, labelColor: 0x9fd8ff, pri: 0 },
+      marina:      { color: 0x1d6fb8, opacity: 0.82, roughness: 0.22, metalness: 0.18, outline: 0xbae6fd, outlineW: 2.0, lift: baseLift * 0.68, labelColor: 0xbae6fd, pri: 2 },
+      wetland:     { color: 0x468972, opacity: 0.58, roughness: 0.68, metalness: 0.04, outline: 0x9be2c8, outlineW: 1.5, lift: baseLift * 0.58, labelColor: 0xade8cf, pri: 1 },
+      pool:        { color: 0x22d3ee, opacity: 0.86, roughness: 0.18, metalness: 0.2,  outline: 0xf8fafc, outlineW: 2.1, lift: baseLift * 1.15, labelColor: 0xa5f3fc, pri: 3 },
+      pitch:       { color: 0x2ea043, opacity: 0.82, roughness: 0.72, metalness: 0.02, outline: 0xffffff, outlineW: 1.8, lift: baseLift * 1.12, labelColor: 0xbbf7d0, pri: 4 },
+      forest:      { labelColor: 0x9be07a, pri: 2 },
+      scrub:       { labelColor: 0xb6e488, pri: 2 },
+      orchard:     { labelColor: 0xd7ee8e, pri: 3 },
+      farm:        { labelColor: 0xe3efa0, pri: 3 },
+      cemetery:    { labelColor: 0xd6d3d1, pri: 4 },
+      grass:       { labelColor: 0xc7f29a, pri: 2 },
+      glacier:     { labelColor: 0xe6f3ff, pri: 2 },
+      rock:        { labelColor: 0xd9d2c7, pri: 4 },
+      sand:        { labelColor: 0xf0deb4, pri: 4 },
+      waste:       { labelColor: 0xe6d3a0, pri: 4 },
+      parking_lot: { color: 0x64748b, opacity: 0.78, roughness: 0.88, metalness: 0.04, outline: 0xe2e8f0, outlineW: 1.6, lift: baseLift * 0.85, labelColor: 0xe2e8f0, pri: 5 },
+      solar_farm:  { color: 0x1e3a8a, opacity: 0.76, roughness: 0.35, metalness: 0.45, outline: 0x93c5fd, outlineW: 1.5, lift: baseLift * 0.82, labelColor: 0x93c5fd, pri: 4 },
+      urban:       { labelColor: 0xe2dccf, pri: 5 },
+    };
+    const SPORT_COLOR = {
+      track: 0xc2410c,
+      athletics: 0xc2410c,
+      tennis: 0x1d4ed8,
+      basketball: 0x0f766e,
+      baseball: 0xb45309,
+      soccer: 0x15803d,
     };
     const localXZ = (lat, lng) => {
       const p = this._latLngToLocal(lat, lng, 0, bbox);
       return new THREE.Vector2(p.x, p.z);
     };
     for (const ar of (data.areas || [])) {
-      const style = AREA_STYLE[ar.cls] || AREA_STYLE.grass;
-      const baked = !!TerrainViewer._landCoverFamily(ar.cls);
+      const baseStyle = AREA_STYLE[ar.cls] || AREA_STYLE.grass;
+      const style = (ar.cls === 'pitch' && ar.sport && SPORT_COLOR[ar.sport])
+        ? { ...baseStyle, color: SPORT_COLOR[ar.sport] }
+        : baseStyle;
+      const baked = !!TerrainViewer._landCoverFamily(ar.cls) && ar.cls !== 'parking_lot' && ar.cls !== 'solar_farm';
       const rings = ar.rings || [];
       if (!rings.length || rings[0].length < 3) continue;
 
@@ -7593,32 +7325,43 @@ export class TerrainViewer {
     const partCentroids = blds.filter((b) => b.part).map((b) => ringCentroidLL(b.ring));
     const hasSubParts = (ring) => partCentroids.length > 0 && partCentroids.some(([la, lo]) => this._pointInRing(la, lo, ring));
 
-    // Diorama architectural wall & roof material palettes.
+    // Diorama architectural wall & roof palettes powered by the Clash Royale style kit.
+    const facades = createBuildingFacadeTextures(kit);
     const wallPalette = [
-      new THREE.MeshStandardMaterial({ color: 0xd6cec2, roughness: 0.86, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
-      new THREE.MeshStandardMaterial({ color: 0xcfc0aa, roughness: 0.86, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
-      new THREE.MeshStandardMaterial({ color: 0xa4acb8, roughness: 0.82, metalness: 0.06, flatShading: true, side: THREE.DoubleSide }),
-      new THREE.MeshStandardMaterial({ color: 0xc2b5a3, roughness: 0.88, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: facades?.standard || null, roughness: 0.8, metalness: 0.04, side: THREE.DoubleSide }),
+      new THREE.MeshStandardMaterial({ color: 0xf4e8d4, map: facades?.standard || null, roughness: 0.8, metalness: 0.04, side: THREE.DoubleSide }),
+      new THREE.MeshStandardMaterial({ color: 0xdce6f0, map: facades?.standard || null, roughness: 0.78, metalness: 0.06, side: THREE.DoubleSide }),
+      new THREE.MeshStandardMaterial({ color: 0xeee0cc, map: facades?.standard || null, roughness: 0.82, metalness: 0.02, side: THREE.DoubleSide }),
     ];
     const archWallMaterials = {
-      temple:     new THREE.MeshStandardMaterial({ color: 0xc83e2b, roughness: 0.78, metalness: 0.04, flatShading: true, side: THREE.DoubleSide }),
-      church:     new THREE.MeshStandardMaterial({ color: 0xede6d6, roughness: 0.84, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
-      hut:        new THREE.MeshStandardMaterial({ color: 0x9b6b43, roughness: 0.88, metalness: 0.02, flatShading: true, side: THREE.DoubleSide }),
-      greenhouse: new THREE.MeshStandardMaterial({ color: 0xa5d8e6, transparent: true, opacity: 0.65, roughness: 0.25, metalness: 0.18, flatShading: true, side: THREE.DoubleSide }),
-      industrial: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72, metalness: 0.18, flatShading: true, side: THREE.DoubleSide }),
+      temple:     new THREE.MeshStandardMaterial({ color: 0xffffff, map: facades?.temple || null, roughness: 0.72, metalness: 0.06, side: THREE.DoubleSide }),
+      pagoda:     new THREE.MeshStandardMaterial({ color: 0xffffff, map: facades?.temple || null, roughness: 0.7, metalness: 0.08, side: THREE.DoubleSide }),
+      church:     kit.mats.stucco,
+      hut:        new THREE.MeshStandardMaterial({ color: 0xffffff, map: facades?.hut || null, roughness: 0.8, metalness: 0.02, side: THREE.DoubleSide }),
+      barn:       kit.mats.crimson,
+      stadium:    kit.mats.stone,
+      school:     new THREE.MeshStandardMaterial({ color: 0xffffff, map: facades?.school || null, roughness: 0.78, metalness: 0.04, side: THREE.DoubleSide }),
+      commercial: new THREE.MeshStandardMaterial({ color: 0xffffff, map: facades?.commercial || null, roughness: 0.34, metalness: 0.38, side: THREE.DoubleSide }),
+      greenhouse: new THREE.MeshStandardMaterial({ color: 0xa5d8e6, transparent: true, opacity: 0.65, roughness: 0.22, metalness: 0.18, side: THREE.DoubleSide }),
+      industrial: new THREE.MeshStandardMaterial({ color: 0xffffff, map: facades?.industrial || null, roughness: 0.68, metalness: 0.24, side: THREE.DoubleSide }),
     };
     const archRoofMaterials = {
-      temple:     new THREE.MeshStandardMaterial({ color: 0xd49b27, roughness: 0.65, metalness: 0.15, flatShading: true, side: THREE.DoubleSide }),
-      church:     new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.78, metalness: 0.08, flatShading: true, side: THREE.DoubleSide }),
-      hut:        new THREE.MeshStandardMaterial({ color: 0x2b6cb0, roughness: 0.68, metalness: 0.14, flatShading: true, side: THREE.DoubleSide }),
-      greenhouse: new THREE.MeshStandardMaterial({ color: 0xcffafe, transparent: true, opacity: 0.58, roughness: 0.22, metalness: 0.2, flatShading: true, side: THREE.DoubleSide }),
-      industrial: new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.75, metalness: 0.18, flatShading: true, side: THREE.DoubleSide }),
+      temple:     kit.mats.roofGold,
+      pagoda:     kit.mats.roofGold,
+      church:     kit.mats.roofSlate,
+      hut:        kit.mats.roofBlue,
+      barn:       kit.mats.roofTerracotta,
+      stadium:    kit.mats.roofSlate,
+      school:     kit.mats.roofTerracotta,
+      commercial: kit.mats.roofSlate,
+      greenhouse: new THREE.MeshStandardMaterial({ color: 0xcffafe, transparent: true, opacity: 0.58, roughness: 0.2, metalness: 0.2, side: THREE.DoubleSide }),
+      industrial: kit.mats.roofSlate,
     };
-    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x6b665f, roughness: 0.92, metalness: 0, flatShading: true, side: THREE.DoubleSide });
+    const plinthMat = kit.mats.plinthStone;
     const roofPalette = [
-      new THREE.MeshStandardMaterial({ color: 0xa45a42, roughness: 0.82, metalness: 0.04, flatShading: true, side: THREE.DoubleSide }),
-      new THREE.MeshStandardMaterial({ color: 0x566370, roughness: 0.8, metalness: 0.08, flatShading: true, side: THREE.DoubleSide }),
-      new THREE.MeshStandardMaterial({ color: 0x7d5c49, roughness: 0.84, metalness: 0.03, flatShading: true, side: THREE.DoubleSide }),
+      kit.mats.roofTerracotta,
+      kit.mats.roofSlate,
+      kit.mats.roofBlue,
     ];
     for (const b of blds) {
       let ring = b.ring.slice();
@@ -7634,8 +7377,8 @@ export class TerrainViewer {
       ring.forEach(([la, lo]) => { bLat += la; bLng += lo; });
       bLat /= ring.length;
       bLng /= ring.length;
-      const bArchLabel = b.arch === 'temple' ? '寺廟建築' : (b.arch === 'church' ? '教堂建築' : (b.arch === 'hut' ? '山屋避難所' : (b.arch === 'greenhouse' ? '溫室' : (b.arch === 'industrial' ? '廠房倉庫' : '建築物'))));
-      const bIcon = b.arch === 'temple' ? '🛕' : (b.arch === 'church' ? '⛪' : (b.arch === 'hut' ? '🛖' : '🏢'));
+      const bArchLabel = b.arch === 'temple' ? '寺廟建築' : (b.arch === 'pagoda' ? '寶塔建築' : (b.arch === 'church' ? '教堂建築' : (b.arch === 'hut' ? '山屋避難所' : (b.arch === 'barn' ? '農舍倉庫' : (b.arch === 'stadium' ? '體育場館' : (b.arch === 'school' ? '學校建築' : (b.arch === 'commercial' ? '商業大樓' : (b.arch === 'greenhouse' ? '溫室' : (b.arch === 'industrial' ? '廠房倉庫' : '建築物')))))))));
+      const bIcon = b.arch === 'temple' ? '🛕' : (b.arch === 'pagoda' ? '🏯' : (b.arch === 'church' ? '⛪' : (b.arch === 'hut' ? '🛖' : (b.arch === 'school' ? '🏫' : (b.arch === 'stadium' ? '🏟️' : '🏢')))));
       const bElev = typeof this._sampleGridElevation === 'function' ? Math.round(this._sampleGridElevation(bLat, bLng)) : null;
       const bTitle = (b.name && b.name.trim()) || bArchLabel;
       const bDetail = {
@@ -7682,8 +7425,9 @@ export class TerrainViewer {
       const totalH = Math.max(2, b.h);
       const minH = Math.max(0, Math.min(b.minH || 0, totalH - 1));
       const planDim = Math.max(1, Math.min(maxX - minX, maxZ - minZ));
-      const archDefaultShape = b.arch === 'temple' ? 'hipped'
-        : (b.arch === 'church' || b.arch === 'hut' || b.arch === 'greenhouse') ? 'gabled'
+      const archDefaultShape = (b.arch === 'temple' || b.arch === 'pagoda') ? 'hipped'
+        : (b.arch === 'church' || b.arch === 'hut' || b.arch === 'barn' || b.arch === 'greenhouse') ? 'gabled'
+        : (b.arch === 'stadium') ? 'dome'
         : null;
       const autoPitch = !b.roof && !b.part && (archDefaultShape || (planDim < 22 && totalH <= 14));
       const roof = b.roof || (autoPitch ? { shape: archDefaultShape || ((hash % 2 === 0) ? 'gabled' : 'hipped'), height: null, colour: null } : null);
@@ -7730,12 +7474,21 @@ export class TerrainViewer {
           if (roofH > 0.5 && worldXZ.length >= 3) {
             const springY = groundY + wallTopM;
             const apexY = groundY + totalH;
-            const pos = TerrainViewer._roofPositions(roof.shape, worldXZ, springY, apexY, cx, cz);
+            // Expand pitched roof footprint 6% outward for chunky Clash Royale eaves overhang.
+            const eavesXZ = worldXZ.map(([x, z]) => [cx + (x - cx) * 1.06, cz + (z - cz) * 1.06]);
+            const pos = TerrainViewer._roofPositions(roof.shape, eavesXZ, springY, apexY, cx, cz);
             const rgeo = new THREE.BufferGeometry();
             rgeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+            // Assign simple planar UVs so scalloped shingle roof textures map cleanly.
+            const ruv = new Float32Array((pos.length / 3) * 2);
+            for (let vi = 0; vi < pos.length / 3; vi++) {
+              ruv[vi * 2] = (pos[vi * 3] - cx) * 0.12;
+              ruv[vi * 2 + 1] = (pos[vi * 3 + 2] - cz) * 0.12;
+            }
+            rgeo.setAttribute('uv', new THREE.BufferAttribute(ruv, 2));
             rgeo.computeVertexNormals();
             const rmat = roof.colour != null
-              ? new THREE.MeshStandardMaterial({ color: roof.colour, roughness: 0.82, metalness: 0.04, flatShading: true, side: THREE.DoubleSide })
+              ? new THREE.MeshStandardMaterial({ color: roof.colour, roughness: 0.72, metalness: 0.06, flatShading: true, side: THREE.DoubleSide })
               : defaultRoofMat;
             const rmesh = new THREE.Mesh(rgeo, rmat);
             rmesh.castShadow = true;
@@ -7744,8 +7497,8 @@ export class TerrainViewer {
             this.featureGroup.add(rmesh);
             this._featurePickables.push(rmesh);
           } else if (worldXZ.length >= 3) {
-            // Flat-roofed larger block: add a dark cornice/parapet collar band at the top.
-            const capH = Math.min(0.85, wallDepth * 0.12);
+            // Flat-roofed larger block: chunky stone cornice + rooftop penthouse on tall blocks.
+            const capH = Math.min(0.95, wallDepth * 0.12);
             let cGeo = null;
             try { cGeo = new THREE.ExtrudeGeometry(shape, { depth: capH, bevelEnabled: false }); } catch { cGeo = null; }
             if (cGeo) {
@@ -7757,6 +7510,17 @@ export class TerrainViewer {
               this.featureGroup.add(cMesh);
               this._featurePickables.push(cMesh);
             }
+            if (totalH >= 14 && planDim >= 6) {
+              const phW = Math.min(4.8, planDim * 0.34);
+              const phH = Math.min(2.6, totalH * 0.14);
+              const ph = new THREE.Mesh(new THREE.BoxGeometry(phW, phH, phW * 0.8), kit.mats.stoneDark);
+              ph.position.set(cx, groundY + totalH + capH + phH * 0.5, cz);
+              ph.castShadow = true;
+              this.featureGroup.add(ph);
+              const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, phH * 1.4, 5), kit.mats.iron);
+              mast.position.set(cx + phW * 0.25, groundY + totalH + capH + phH * 1.5, cz);
+              this.featureGroup.add(mast);
+            }
           }
         }
       }
@@ -7766,7 +7530,7 @@ export class TerrainViewer {
       }
     }
 
-    // ----- Point landmarks: 44 procedural diorama 3D landmark categories -----
+    // ----- Point landmarks: 64 procedural diorama 3D landmark categories -----
     const LANDMARK_CATEGORY_LABELS = {
       peak: '山峰', saddle: '鞍部', waterfall: '瀑布', spring: '湧泉 / 溫泉',
       cave: '岩洞 / 洞穴', rock: '奇岩 / 巨石', tree: '地標樹木', sacred_tree: '神木 / 巨木',
@@ -7820,6 +7584,12 @@ export class TerrainViewer {
       bus_stop: 0xbfdbfe, fuel: 0xbbf7d0, school: 0xfde68a, solar: 0x93c5fd,
       flagpole: 0xfecdd3, greenhouse: 0xa7f3d0, playground: 0xfdba74,
     };
+    for (const [k, meta] of Object.entries(EXTENDED_LANDMARK_META)) {
+      LANDMARK_CATEGORY_LABELS[k] = meta.category;
+      LANDMARK_ICONS[k] = meta.icon;
+      POINT_PRIORITY[k] = meta.priority;
+      POINT_LABEL_COLOR[k] = meta.labelColor;
+    }
     const allPoints = (data.points || []).slice().sort((a, b) => (POINT_PRIORITY[a.cls] || 6) - (POINT_PRIORITY[b.cls] || 6));
     const nonTree = allPoints.filter((p) => p.cls !== 'tree');
     const trees = allPoints.filter((p) => p.cls === 'tree');
@@ -7836,6 +7606,7 @@ export class TerrainViewer {
       }
       const model = this._buildPointModel(p.cls, ms, p.h, lat, lon);
       if (!model) continue;
+      if (p.cls !== 'tree') polishClashLandmark(model, p.cls, ms, kit);
       model.position.copy(world(lat, lon, baseLift));
       const pElev = Number.isFinite(p.ele)
         ? p.ele
@@ -7872,6 +7643,27 @@ export class TerrainViewer {
         }
       }
     }
+
+    // ----- GPU-instanced biome & area scatter (trees, orchards, boulders, reeds, solar, cars, boats) -----
+    buildProceduralAreaScatter({
+      data,
+      bbox,
+      fieldSize: FIELD_SIZE,
+      subBiomeField: this._subBiomeField,
+      waterDistField: this._waterDistField,
+      flatMask: this._flatMaskField,
+      talusField: this._talusField,
+      slopeField: this._slopeField,
+      satImageData: this._satImageData,
+      routePoints: this.routePoints,
+      ms,
+      worldFn: world,
+      isOverHoleFn: (la, lo) => this._isOverHole(la, lo),
+      sampleElevFn: (la, lo) => this._sampleGridElevation(la, lo),
+      pointInRingFn: (la, lo, ring) => this._pointInRing(la, lo, ring),
+      targetGroup: this.landmarkGroup,
+      styleKit: kit,
+    });
 
     // ----- Labels: dedupe by name, prioritise, cap, then build sprites -----
     const seen = new Set();
@@ -8685,15 +8477,18 @@ export class TerrainViewer {
       if (child.material) {
         if (Array.isArray(child.material)) {
           child.material.forEach((m) => {
-            if (m?.map) m.map.dispose();
-            if (m?.bumpMap) m.bumpMap.dispose();
-            if (m?.roughnessMap) m.roughnessMap.dispose();
-            m?.dispose?.();
+            if (!m || m.userData?.sharedStyle) return;
+            if (m.map && !m.map.userData?.sharedStyle) m.map.dispose();
+            if (m.normalMap && !m.normalMap.userData?.sharedStyle) m.normalMap.dispose();
+            if (m.bumpMap && !m.bumpMap.userData?.sharedStyle) m.bumpMap.dispose();
+            if (m.roughnessMap && !m.roughnessMap.userData?.sharedStyle) m.roughnessMap.dispose();
+            m.dispose?.();
           });
-        } else {
-          if (child.material.map) child.material.map.dispose();
-          if (child.material.bumpMap) child.material.bumpMap.dispose();
-          if (child.material.roughnessMap) child.material.roughnessMap.dispose();
+        } else if (!child.material.userData?.sharedStyle) {
+          if (child.material.map && !child.material.map.userData?.sharedStyle) child.material.map.dispose();
+          if (child.material.normalMap && !child.material.normalMap.userData?.sharedStyle) child.material.normalMap.dispose();
+          if (child.material.bumpMap && !child.material.bumpMap.userData?.sharedStyle) child.material.bumpMap.dispose();
+          if (child.material.roughnessMap && !child.material.roughnessMap.userData?.sharedStyle) child.material.roughnessMap.dispose();
           child.material.dispose();
         }
       }
@@ -8706,6 +8501,7 @@ export class TerrainViewer {
     this._satTexture = null;
     this._satTextureKey = null;
     this._surfaceMap = null;
+    this._surfaceNormalMap = null;
     this._surfaceBumpMap = null;
     this._surfaceRoughMap = null;
     this.terrainMesh = null;
@@ -8722,6 +8518,9 @@ export class TerrainViewer {
     this.featureLabelGroup = null;
     this.landmarkGroup = null;
     this._windTurbineRotors = [];
+    this._animatedDioramaProps = [];
+    this._dioramaTime = 0;
+    if (this._styleKit) { this._styleKit.dispose(); this._styleKit = null; }
     // The traversal above disposed + removed the catchment group; drop the handle
     // (the basin DATA is retained so _rebuildInPlace can redraw it).
     this._catchmentGroup = null;
@@ -8735,6 +8534,13 @@ export class TerrainViewer {
     this._aspectField = null;
     this._curvatureField = null;
     this._aoField = null;
+    this._flowAccumField = null;
+    this._twiField = null;
+    this._talusField = null;
+    this._flatMaskField = null;
+    this._cliffMaskField = null;
+    this._waterBasinField = null;
+    this._featurePickables = [];
     this.playerMarker = null;
     this.playerRing = null;
     this.playerTrail = null;
@@ -8749,6 +8555,7 @@ export class TerrainViewer {
     this._lineMaterials = [];
     this._sun = null;
     this._sunTarget = null;
+    this._objRim = null;
     this._moon = null;
     this._ambient = null;
     this._hemi = null;
@@ -8796,7 +8603,19 @@ export class TerrainViewer {
     if (!this.renderer || !this.scene || !this.camera) return;
     if (this._contextLost) return;
 
-    this._animFrameId = requestAnimationFrame(() => this._animate());
+    this._animFrameId = null;
+    this._animTimerId = null;
+    const now = performance.now();
+    if (this._rafDirect && this._rafScheduledAt > 0 && !document.hidden) {
+      const rafGap = now - this._rafScheduledAt;
+      if (rafGap > 100 && rafGap < 2500) {
+        this._slowStreak += 1;
+        if (this._slowStreak >= 2) this._slowGpuProbe = 10;
+      } else if (rafGap <= 80) {
+        this._slowStreak = 0;
+      }
+    }
+    this._rafDirect = false;
     this.controls?.update();
 
     // One delta per frame (also avoids a progress jump after a long pause).
@@ -8867,7 +8686,44 @@ export class TerrainViewer {
     if (this._windTurbineRotors && this._windTurbineRotors.length && this.landmarkGroup?.visible) {
       for (const rotor of this._windTurbineRotors) rotor.rotation.z -= dt * 1.8;
     }
+    if (this._animatedDioramaProps && this._animatedDioramaProps.length && this.landmarkGroup?.visible) {
+      this._dioramaTime = (this._dioramaTime || 0) + dt;
+      const t = this._dioramaTime;
+      for (const ap of this._animatedDioramaProps) {
+        if (!ap.obj) continue;
+        if (ap.type === 'spinX') ap.obj.rotation.x += dt * ap.speed;
+        else if (ap.type === 'spinY') ap.obj.rotation.y += dt * ap.speed;
+        else if (ap.type === 'swayY') ap.obj.rotation.y = (ap.base || 0) + Math.sin(t * ap.speed + (ap.phase || 0)) * ap.amp;
+        else if (ap.type === 'pulseScaleY') ap.obj.scale.y = (ap.base || 1) + Math.sin(t * ap.speed + (ap.phase || 0)) * ap.amp;
+        else if (ap.type === 'pulseEmissive' && ap.obj.material) {
+          ap.obj.material.emissiveIntensity = Math.max(0.15, ap.base + Math.sin(t * ap.speed + (ap.phase || 0)) * ap.amp);
+        } else if (ap.type === 'flickerFlame') {
+          const w = 1 + Math.sin(t * ap.speed + (ap.phase || 0)) * ap.amp * 0.7 + Math.sin(t * ap.speed * 1.9) * ap.amp * 0.3;
+          ap.obj.scale.set(1 / Math.sqrt(Math.max(0.5, w)), w, 1 / Math.sqrt(Math.max(0.5, w)));
+        }
+      }
+    }
 
     this.renderer.render(this.scene, this.camera);
+
+    // Full 60 fps on real GPUs. When sustained GPU compositor backpressure
+    // (>100 ms per frame, e.g. software WebGL or overloaded mobile GPU) is
+    // detected, yield between frames so UI events and teardown aren't starved,
+    // probing direct rAF periodically so recovery back to 60 fps is automatic.
+    if (this._slowGpuProbe > 0) {
+      this._slowGpuProbe -= 1;
+      const delay = this._playing ? 45 : 280;
+      this._animTimerId = setTimeout(() => {
+        this._animTimerId = null;
+        if (!this.container || this.container.classList.contains('hidden') || this._contextLost) return;
+        this._rafDirect = false;
+        this._rafScheduledAt = performance.now();
+        this._animFrameId = requestAnimationFrame(() => this._animate());
+      }, delay);
+    } else {
+      this._rafDirect = true;
+      this._rafScheduledAt = performance.now();
+      this._animFrameId = requestAnimationFrame(() => this._animate());
+    }
   }
 }

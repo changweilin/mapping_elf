@@ -587,12 +587,32 @@ test('3D terrain: the extended OSM object set (services, structures, cultivated 
     { historic: 'statue' },
     { leisure: 'playground' },
     { highway: 'bus_stop' },
+    { man_made: 'stupa', name: '寶塔' },
+    { man_made: 'paifang', name: '牌樓' },
+    { amenity: 'fountain' },
+    { man_made: 'cairn' },
+    { emergency: 'phone' },
+    { amenity: 'fire_station' },
+    { amenity: 'police' },
+    { amenity: 'post_office' },
+    { amenity: 'ferry_terminal' },
+    { amenity: 'bicycle_rental' },
+    { man_made: 'observatory' },
+    { power: 'substation' },
+    { man_made: 'watermill' },
+    { leisure: 'bird_hide' },
+    { tourism: 'museum' },
+    { highway: 'traffic_signals' },
+    { railway: 'level_crossing' },
+    { man_made: 'crane' },
+    { historic: 'tomb' },
+    { amenity: 'recycling' },
   ];
   const elements = pointTags.map((tags, i) => ({
     type: 'node',
     id: 9000 + i,
-    lat: anchorLat + (i % 5) * 0.0008,
-    lon: anchorLon + Math.floor(i / 5) * 0.0008,
+    lat: anchorLat + (i % 6) * 0.0008,
+    lon: anchorLon + Math.floor(i / 6) * 0.0008,
     tags,
   }));
 
@@ -600,21 +620,35 @@ test('3D terrain: the extended OSM object set (services, structures, cultivated 
     lat: lat + k * 0.0004,
     lon: lon + k * 0.00016,
   }));
-  const ring = (lat, lon) => {
-    const d = 0.0012;
-    return [
-      { lat, lon }, { lat: lat + d, lon }, { lat: lat + d, lon: lon + d },
-      { lat, lon: lon + d }, { lat, lon },
-    ];
-  };
+  const ring = (lat, lon, d = 0.0012) => [
+    { lat, lon }, { lat: lat + d, lon }, { lat: lat + d, lon: lon + d },
+    { lat, lon: lon + d }, { lat, lon },
+  ];
   elements.push(
     { type: 'way', id: 9100, tags: { barrier: 'fence' }, geometry: polyline(24.2060, 121.3400) },
     { type: 'way', id: 9101, tags: { barrier: 'hedge' }, geometry: polyline(24.2064, 121.3406) },
     { type: 'way', id: 9102, tags: { natural: 'tree_row' }, geometry: polyline(24.2068, 121.3412) },
     { type: 'way', id: 9103, tags: { man_made: 'pipeline' }, geometry: polyline(24.2072, 121.3418) },
+    { type: 'way', id: 9104, tags: { highway: 'steps' }, geometry: polyline(24.2076, 121.3424) },
+    { type: 'way', id: 9105, tags: { highway: 'footway', surface: 'wood' }, geometry: polyline(24.2080, 121.3430) },
+    { type: 'way', id: 9106, tags: { waterway: 'rapids' }, geometry: polyline(24.2084, 121.3436) },
+    { type: 'way', id: 9107, tags: { natural: 'earth_bank' }, geometry: polyline(24.2088, 121.3442) },
+    { type: 'way', id: 9108, tags: { power: 'line' }, geometry: polyline(24.2055, 121.3390) },
     { type: 'way', id: 9110, tags: { natural: 'glacier', name: '冰河' }, geometry: ring(24.2020, 121.3400) },
     { type: 'way', id: 9111, tags: { landuse: 'orchard', name: '果園' }, geometry: ring(24.2024, 121.3420) },
     { type: 'way', id: 9112, tags: { landuse: 'farmland', name: '農田' }, geometry: ring(24.2028, 121.3440) },
+    { type: 'way', id: 9113, tags: { natural: 'wood', name: '森林' }, geometry: ring(24.2000, 121.3380, 0.002) },
+    { type: 'way', id: 9114, tags: { natural: 'bare_rock' }, geometry: ring(24.2000, 121.3410, 0.0016) },
+    { type: 'way', id: 9115, tags: { natural: 'wetland' }, geometry: ring(24.2000, 121.3440, 0.0016) },
+    { type: 'way', id: 9116, tags: { landuse: 'cemetery' }, geometry: ring(24.1980, 121.3380, 0.0015) },
+    { type: 'way', id: 9117, tags: { amenity: 'parking' }, geometry: ring(24.1980, 121.3405, 0.0014) },
+    { type: 'way', id: 9118, tags: { power: 'plant', 'plant:source': 'solar' }, geometry: ring(24.1980, 121.3430, 0.0015) },
+    { type: 'way', id: 9119, tags: { leisure: 'marina' }, geometry: ring(24.1960, 121.3400, 0.002) },
+    { type: 'way', id: 9120, tags: { leisure: 'pitch', sport: 'tennis' }, geometry: ring(24.1960, 121.3430, 0.0008) },
+    { type: 'way', id: 9121, tags: { leisure: 'track' }, geometry: ring(24.1960, 121.3445, 0.001) },
+    { type: 'way', id: 9130, tags: { building: 'commercial', height: '18' }, geometry: ring(24.2040, 121.3460, 0.0004) },
+    { type: 'way', id: 9131, tags: { building: 'barn', height: '7' }, geometry: ring(24.2040, 121.3468, 0.0003) },
+    { type: 'way', id: 9132, tags: { building: 'pagoda', height: '14' }, geometry: ring(24.2040, 121.3476, 0.0003) },
   );
 
   await mockFeatures(page, { delayMs: 10, elements });

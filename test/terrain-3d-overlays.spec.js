@@ -127,13 +127,51 @@ test('satellite toggle drapes imagery (stays on) and persists', async ({ page })
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await mockElevation(page);
-  await mockFeatures(page);
+  await page.route(/\/interpreter\?/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        elements: [
+          {
+            type: 'way',
+            id: 5001,
+            tags: { natural: 'wood' },
+            geometry: [
+              { lat: 24.210, lon: 121.344 },
+              { lat: 24.216, lon: 121.344 },
+              { lat: 24.216, lon: 121.350 },
+              { lat: 24.210, lon: 121.350 },
+              { lat: 24.210, lon: 121.344 },
+            ],
+          },
+        ],
+      }),
+    }));
   await osrm(page);
   await mockWeather(page);
   await page.route(/server\.arcgisonline\.com\/.*World_Imagery/, (route) =>
     route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: GREEN_PNG }));
 
   await buildClickedRoute3d(page, [[0.4, 0.42], [0.6, 0.58]]);
+
+  // Auto-hybrid Satellite + OSM terrain surface renders cleanly even with toggle OFF.
+  await page.waitForTimeout(800);
+  const nonBgHybrid = await page.evaluate(() => {
+    const cv = document.querySelector('#terrain-canvas-wrap canvas');
+    if (!cv) return 0;
+    const c2 = document.createElement('canvas');
+    c2.width = cv.width; c2.height = cv.height;
+    const ctx = c2.getContext('2d');
+    ctx.drawImage(cv, 0, 0);
+    const { data } = ctx.getImageData(0, 0, cv.width, cv.height);
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4 * 97) {
+      if (Math.abs(data[i] - 26) > 14 || Math.abs(data[i + 1] - 26) > 14 || Math.abs(data[i + 2] - 46) > 14) count++;
+    }
+    return count;
+  });
+  expect(nonBgHybrid).toBeGreaterThan(0);
 
   const sat = page.locator('#tv-toggle-satellite');
   await expect(sat).toBeVisible();
