@@ -256,7 +256,7 @@ export class MapManager {
     this.map = L.map(containerId, {
       center: DEFAULT_CENTER,
       zoom: DEFAULT_ZOOM,
-      zoomControl: true,
+      zoomControl: false,
       touchZoom: true,
       wheelDebounceTime: 24,
     });
@@ -1341,7 +1341,7 @@ export class MapManager {
   setHandedness(handedness) {
     if (!this.map) return;
     const isLeft = handedness === 'left';
-    this.map.zoomControl?.setPosition?.(isLeft ? 'topright' : 'topleft');
+    // Zoom buttons are disabled; only attribution control mirrors with handedness.
     this.map.attributionControl?.setPosition?.(isLeft ? 'bottomleft' : 'bottomright');
   }
 

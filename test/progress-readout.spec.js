@@ -108,14 +108,14 @@ for (const device of DEVICES) {
       // the 2D map, and the overlay sits at z:10020 — above it — so the zoom
       // buttons have to be MOVED out of the way, not painted over. (The 3D
       // viewer uses its own toolbar back button; terrain-3d*.spec.js covers it.)
-      const zoomOut = '.leaflet-control-zoom a:last-child';
-      expect(await blockedBy(page, zoomOut), 'zoom-out before the readout').toBeNull();
+      const topControl = '#btn-map-search';
+      expect(await blockedBy(page, topControl), 'top control before the readout').toBeNull();
 
       await beginTask(page, { title: '正在規劃路線', detail: '準備路線與高度資料...', progress: 8, lockScope: 'none' });
-      expect(await blockedBy(page, zoomOut), 'zoom-out while the readout is up').toBeNull();
+      expect(await blockedBy(page, topControl), 'top control while the readout is up').toBeNull();
 
       await endTask(page);
-      expect(await blockedBy(page, zoomOut), 'zoom-out after the readout closes').toBeNull();
+      expect(await blockedBy(page, topControl), 'top control after the readout closes').toBeNull();
     });
   });
 }
@@ -173,6 +173,34 @@ test('concurrent independent tasks share one readout and name themselves on the 
 
   await page.evaluate(() => { window.__tasks.forEach((t) => t.end()); });
   await expect(page.locator('#route-weather-busy-overlay')).toHaveClass(/hidden/);
+});
+
+test('long-running progress tasks are mutually exclusive across all compute triggers', async ({ page }) => {
+  await boot(page, DEVICES.at(-1));
+
+  const triggers = [
+    page.locator('#btn-weather-quick-fetch'),
+    page.locator('#btn-catchment-quick-fetch'),
+    page.locator('#btn-shape-generate'),
+    page.locator('#btn-star-solve'),
+    page.locator('#btn-view-3d'),
+    page.locator('#btn-import-gpx'),
+  ];
+
+  // Even a lockScope:'none' long computation (e.g. 魔法陣搜尋 / 繪圖板路線生成)
+  // displays its progress bar and disables every other long-compute trigger.
+  await beginTask(page, { title: '魔法陣搜尋中', detail: '取得周邊地標...', progress: 20, lockScope: 'none' });
+  await expect(page.locator('#route-weather-busy-overlay .loading-content .loading-bar')).toBeVisible();
+  expect(await page.evaluate(() => window.__mappingElfTestHooks.hasActiveLongComputeTask())).toBe(true);
+  for (const btn of triggers) {
+    await expect(btn).toBeDisabled();
+  }
+  await endTask(page);
+
+  expect(await page.evaluate(() => window.__mappingElfTestHooks.hasActiveLongComputeTask())).toBe(false);
+  for (const btn of triggers) {
+    await expect(btn).toBeEnabled();
+  }
 });
 
 test('progress strings localise in the shared readout', async ({ page }) => {

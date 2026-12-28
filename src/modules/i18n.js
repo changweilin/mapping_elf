@@ -69,6 +69,15 @@ const PHRASES = {
   '準備資料...': { en: 'Preparing data...', ja: 'データを準備中...', ko: '데이터 준비 중...', fr: 'Préparation des données...', de: 'Daten werden vorbereitet...', es: 'Preparando datos...', it: 'Preparazione dei dati...' },
   '打包中...': { en: 'Packaging...', ja: '圧縮中...', ko: '압축 중...', fr: 'Compression...', de: 'Wird verpackt...', es: 'Empaquetando...', it: 'Creazione pacchetto...' },
   '準備還原...': { en: 'Preparing restore...', ja: '復元を準備中...', ko: '복원 준비 중...', fr: 'Préparation de la restauration...', de: 'Wiederherstellung wird vorbereitet...', es: 'Preparando restauración...', it: 'Preparazione ripristino...' },
+  '已有其他計算進行中，請等待完成或取消後再試': {
+    en: 'Another computation is already in progress. Please wait for it to finish or cancel it first.',
+    ja: '別の計算が進行中です。完了またはキャンセルしてから再試行してください。',
+    ko: '다른 계산이 진행 중입니다. 완료되거나 취소된 후 다시 시도해 주세요.',
+    fr: 'Un autre calcul est déjà en cours. Veuillez attendre sa fin ou l’annuler d’abord.',
+    de: 'Eine andere Berechnung läuft bereits. Bitte warten Sie, bis sie abgeschlossen oder abgebrochen wurde.',
+    es: 'Ya hay otro cálculo en curso. Espera a que termine o cancélalo primero.',
+    it: 'È già in corso un altro calcolo. Attendi il completamento o annullalo prima.',
+  },
   // ---- Progress readout: titles. Every long-running action names itself here;
   // updateRouteWeatherBusyOverlay / handleTerrainLoadState translate on the way
   // to the DOM, so these cover both the busy pill and the 3D build card. ----

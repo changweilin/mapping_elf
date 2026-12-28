@@ -71,24 +71,25 @@ assert.ok(mm.tileLayers['offline:b'], 'offline:b must be cached after activation
 assert.ok(mm.offlineMapSources['offline:a'], 'offlineMapSources must retain offline:a');
 assert.ok(mm.offlineMapSources['offline:b'], 'offlineMapSources must retain offline:b');
 
-// Verify R4-8 wiring in main.js
+// Verify R4-8 wiring in main.js and extracted controllers
 const mainSrc = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-assert.match(mainSrc, /function isOfflineLayerName\s*\(/, 'main.js should define isOfflineLayerName');
+const mapPackCtrlSrc = fs.readFileSync(new URL('../src/app/mapPackController.js', import.meta.url), 'utf8');
+assert.match(mapPackCtrlSrc, /function isOfflineLayerName\s*\(/, 'mapPackController.js should define isOfflineLayerName');
 assert.match(
-  mainSrc,
-  /mapping-elf:offline-map-source-activate[\s\S]*?localStorage\.setItem\(LS_MAP_LAYER_KEY,\s*mapManager\.currentLayerName\)/,
+  mapPackCtrlSrc,
+  /mapping-elf:offline-map-source-activate[\s\S]*?localStorage\.setItem\((?:ctx\.)?LS_MAP_LAYER_KEY,\s*(?:ctx\.)?mapManager\.currentLayerName\)/,
   'activating offline source must persist LS_MAP_LAYER_KEY',
 );
 assert.match(
-  mainSrc,
-  /mapping-elf:offline-map-sources-changed[\s\S]*?mapManager\.registerOfflineMapSources\(sources\)/,
+  mapPackCtrlSrc,
+  /mapping-elf:offline-map-sources-changed[\s\S]*?(?:ctx\.)?mapManager\.registerOfflineMapSources\(sources\)/,
   'sources-changed must register offline map sources',
 );
 
-// Verify R4-3 render theme wiring in mapManager.js and main.js
+// Verify R4-3 render theme wiring in mapManager.js and mapPackController.js
 assert.match(mapManagerSrc, /setOfflineMapTheme\s*\(\s*theme\s*\)/, 'mapManager.js should define setOfflineMapTheme');
 assert.match(mapManagerSrc, /themePath:\s*themeStorage\.xmlPath/, 'getOfflineMapTile should receive themePath');
-assert.match(mainSrc, /mapping-elf:offline-map-theme-changed[\s\S]*?mapManager\.setOfflineMapTheme/, 'main.js should listen for theme changes');
+assert.match(mapPackCtrlSrc, /mapping-elf:offline-map-theme-changed[\s\S]*?(?:ctx\.)?mapManager\.setOfflineMapTheme/, 'mapPackController.js should listen for theme changes');
 
 // Verify R4-3 theme CRUD and backward-compatible index normalization
 const memStore = new Map();

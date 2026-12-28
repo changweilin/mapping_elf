@@ -20,6 +20,11 @@ export default defineConfig(({ mode }) => ({
               priority: 10,
             },
             {
+              name: 'app-features',
+              test: /src[\\/]app[\\/]/,
+              priority: 10,
+            },
+            {
               name: 'leaflet',
               test: /node_modules[\\/]leaflet/,
               priority: 30,

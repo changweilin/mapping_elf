@@ -77,6 +77,7 @@ async function setupCatchmentPanel(page, stats) {
     localStorage.setItem('mappingElf_collectiveMarked', '0');
     localStorage.setItem('mappingElf_collectiveIntermediate', '0');
     localStorage.setItem('mappingElf_collectiveAll', '0');
+    localStorage.setItem('mappingElf_mapView', JSON.stringify({ lat: 23.5, lng: 121.0, zoom: 14 }));
   });
   await page.route('**/route/v1/**', (route) => {
     const coordPart = new URL(route.request().url()).pathname.split('/').pop();
@@ -88,12 +89,7 @@ async function setupCatchmentPanel(page, stats) {
   await fbmElevation(page, { stats });
   await page.goto('/');
   await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
-
-  for (let i = 0; i < 6; i++) {
-    await page.locator('.leaflet-control-zoom-in').click();
-    await page.waitForTimeout(250);
-  }
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(300);
 
   const box = await page.locator('#map').boundingBox();
   await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.45);

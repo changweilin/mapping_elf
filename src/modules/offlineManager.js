@@ -58,6 +58,7 @@ export class OfflineManager {
     // injects beginRouteWeatherBusyTask here. Null until then: the no-op
     // fallback below keeps these handlers working without it.
     this._beginProgressTask = null;
+    this._longComputeGuard = null;
 
     this._unsubscribeNetworkStatus = platform.subscribeNetworkStatus?.((status) => {
       this._updateStatus(status.connected);
@@ -157,6 +158,14 @@ export class OfflineManager {
     this._beginProgressTask = typeof fn === 'function' ? fn : null;
   }
 
+  setLongComputeGuard(fn) {
+    this._longComputeGuard = typeof fn === 'function' ? fn : null;
+  }
+
+  _canStartProgress() {
+    return !this._longComputeGuard || this._longComputeGuard() !== false;
+  }
+
   _beginProgress(options) {
     return this._beginProgressTask?.(options) || { set() {}, end() {} };
   }
@@ -170,6 +179,7 @@ export class OfflineManager {
     const button = event.target.closest?.('[data-delete-pack-id]');
     if (!button) return;
     const packId = button.dataset.deletePackId;
+    if (!this._canStartProgress()) return;
     if (!packId) return;
     button.disabled = true;
     const task = this._beginProgress({
@@ -190,6 +200,7 @@ export class OfflineManager {
 
   async _handleClearAllClick() {
     if (!('caches' in window)) return;
+    if (!this._canStartProgress()) return;
     if (this._clearCacheBtn) this._clearCacheBtn.disabled = true;
     // Dropping a cache holding tens of thousands of tiles takes a while, and a
     // greyed-out button was the only sign of it. Display-only ('none'): tiles
@@ -306,7 +317,10 @@ export class OfflineManager {
       this._notify('離線底圖匯入僅支援 App 版', 'warning');
       return;
     }
-    if (this._importOfflineMapThemeBtn) this._importOfflineMapThemeBtn.disabled = true;
+    if (this._importOfflineMapThemeBtn) {
+      if (!this._canStartProgress()) return;
+      this._importOfflineMapThemeBtn.disabled = true;
+    } else if (!this._canStartProgress()) return;
     let task = null;
     try {
       const nativeTheme = await platform.importOfflineMapTheme();
@@ -400,6 +414,7 @@ export class OfflineManager {
       this._notify('離線導航路網僅支援 Android App', 'warning');
       return;
     }
+    if (!this._canStartProgress()) return;
     if (this._importOfflineRoutingBtn) this._importOfflineRoutingBtn.disabled = true;
     let task = null;
     try {
@@ -492,6 +507,7 @@ export class OfflineManager {
       return;
     }
 
+    if (!this._canStartProgress()) return;
     if (this._importOfflineMapBtn) this._importOfflineMapBtn.disabled = true;
     // Copying a Mapsforge .map base map out of the picker runs to hundreds of
     // megabytes. The task is raised only after the picker returns, so the

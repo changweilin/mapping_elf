@@ -91,13 +91,17 @@ test.describe('環狀功能選單 (Radial Features Menu)', () => {
     await expect(page.locator('#measure-panel')).toBeVisible();
     await expect(btnFeatures).toHaveAttribute('aria-pressed', 'true');
 
-    // 8. 展開的單一功能頁面在地圖畫面置中
+    // 8. 展開的單一功能頁面水平於地圖置中、垂直於工具列以下整面置中（可覆蓋下方高度圖）
     const mapBoxCurrent = await page.locator('#map').boundingBox();
+    const toolbarBox = await page.locator('#toolbar').boundingBox();
+    const viewport = page.viewportSize();
     const panelBox = await page.locator('#measure-panel').boundingBox();
-    const currentMapCenter = { x: mapBoxCurrent.x + mapBoxCurrent.width / 2, y: mapBoxCurrent.y + mapBoxCurrent.height / 2 };
+    const expectedCenterX = mapBoxCurrent.x + mapBoxCurrent.width / 2;
+    const toolbarBottom = toolbarBox.y + toolbarBox.height;
+    const expectedCenterY = toolbarBottom + (viewport.height - toolbarBottom) / 2;
     const panelCenter = { x: panelBox.x + panelBox.width / 2, y: panelBox.y + panelBox.height / 2 };
-    expect(Math.abs(panelCenter.x - currentMapCenter.x)).toBeLessThanOrEqual(2);
-    expect(Math.abs(panelCenter.y - currentMapCenter.y)).toBeLessThanOrEqual(2);
+    expect(Math.abs(panelCenter.x - expectedCenterX)).toBeLessThanOrEqual(2);
+    expect(Math.abs(panelCenter.y - expectedCenterY)).toBeLessThanOrEqual(2);
 
     // 展開單一功能頁面時，再點一次功能選單會收回展開的功能頁面
     await btnFeatures.click();

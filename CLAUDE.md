@@ -5,7 +5,7 @@
 ## 1. 專案快照
 
 - 純前端 Vanilla JS (ESM) + Vite (rolldown)。無框架、無 TS、無後端。函式庫：Leaflet（2D）、Three.js（3D 地形）、Chart.js（剖面）、JSZip（.melmap）、Capacitor 8（App 外殼）。
-- 資料流：`src/main.js`（12k 行 orchestrator，持有全域 UI 狀態）→ `src/modules/*`（純邏輯）→ 持久化走 `localStorage`。**只有 main.js 有權接線**；模組之間不得互相 import UI 狀態。
+- 資料流：`src/main.js`（~11.8k 行 orchestrator，持有全域 UI 狀態）＋ `src/app/*Controller.js`（7 個已抽出之 UI controller）→ `src/modules/*`（純邏輯）→ 持久化走 `localStorage`。**只有 main.js 與 `src/app/*` 有權接線**；`src/modules/*` 不得互相 import UI 狀態。
 - 外部 API：BRouter / OSRM demo（路線）、Open-Meteo（天氣＋高程）、Nominatim（地名）。全是免費公開端點，**必定偶發失敗**。
 - 部署：GitHub Pages（web, base=`/mapping_elf/`）＋ Capacitor（app, base=`./`）。離線：PWA (`public/sw.js`) + `offlineManager.js`（Cache API 圖磚快取）。
 
@@ -54,6 +54,6 @@ npm run cap:sync:android # 建置並同步 Android 專案
 
 ## 5. 記憶檔案架構與維護規則
 
-- **分層**：CLAUDE.md（宏觀原則）→ `.claude/skills/*/SKILL.md`（領域規則與 gotchas）→ `references/*`（深度細節，如 `pace-engine-formulas.md`）。改核心邏輯掛 `mapping-elf-core-modules`、樣式掛 `mapping-elf-frontend-design`、資料契約掛 `mapping-elf-parameter-data-steward`、review 掛 `mapping-elf-review`、部署掛 `mapping-elf-deploy`；完整路由表見 `mapping-elf-sub-agent-coordinator`。
+- **分層**：CLAUDE.md（宏觀原則）→ `.claude/skills/*/SKILL.md`（9 個活躍領域規則與 gotchas）→ `references/*`（深度細節，如 `pace-engine-formulas.md`）。改核心邏輯掛 `mapping-elf-core-modules`、樣式掛 `mapping-elf-frontend-design`、資料契約掛 `mapping-elf-parameter-data-steward`、事件/UI 邏輯掛 `mapping-elf-ui-event-logic`、數值/幾何掛 `mapping-elf-geo-numeric-analysis`、多語系掛 `mapping-elf-i18n-localization`、驗證掛 `mapping-elf-verifier`、review 掛 `mapping-elf-review`、部署掛 `mapping-elf-deploy`。
 - **單一真相源**：localStorage key 清單 = `stateKeys.js`；配速公式 = `references/pace-engine-formulas.md`；部署事實 = `.github/workflows/deploy.yml` + `vite.config.js`。文件引用它們，**不複製清單** — 複製品必過時。
 - **新教訓歸檔**：領域性教訓 → 寫進所屬 skill 的 Gotchas；跨領域、會再咬人的事故 → 升級為 §3 一行地雷（附日期＋INC 編號）。定期把過細、重複、過時的條目往下層搬或刪除。

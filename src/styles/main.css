@@ -1832,10 +1832,10 @@ body.radial-menu-active .map-action-btns,
 .measure-panel {
   position: fixed;
   left: var(--map-center-x, 50%);
-  top: var(--map-center-y, calc(var(--toolbar-height) + (100dvh - var(--toolbar-height) - var(--bottom-panel-offset)) / 2));
+  top: calc(var(--toolbar-height) + var(--safe-top) + (100dvh - var(--toolbar-height) - var(--safe-top) - var(--safe-bottom)) / 2);
   transform: translate(-50%, -50%);
   bottom: auto;
-  max-height: min(calc(100dvh - var(--toolbar-height) - 32px), max(220px, calc(100dvh - var(--toolbar-height) - var(--bottom-panel-offset) - 24px)));
+  max-height: calc(100dvh - var(--toolbar-height) - var(--safe-top) - var(--safe-bottom) - 20px);
   overflow-y: auto;
   overscroll-behavior: contain;
   z-index: 950;
@@ -12126,6 +12126,85 @@ html.left-handed .tv-live-hud {
     font-size: 11px;
     padding: 8px 10px;
     line-height: 1.4;
+  }
+}
+
+/* 功能區彈出視窗（量測工具／繪圖板／魔法陣／天氣資訊／集水區）：
+   加寬並允許覆蓋下方高度圖（#bottom-panel），盡量免除垂直捲動。 */
+.measure-panel {
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  padding: 0 14px 12px;
+  gap: 8px;
+}
+
+.measure-panel-head {
+  margin: 0 -14px 0;
+  padding: 10px 14px;
+}
+
+.shape-panel {
+  width: 340px;
+}
+
+.shape-canvas {
+  max-width: 240px;
+  max-height: 240px;
+  margin: 0 auto;
+  display: block;
+}
+
+.star-panel,
+.feature-panel {
+  width: 360px;
+}
+
+.star-section {
+  gap: 5px;
+  padding-bottom: 6px;
+}
+
+.feature-panel .weather-cache-settings-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.feature-panel .weather-cache-input-wrap input {
+  width: 52px;
+}
+
+@media (max-width: 768px) {
+  .measure-panel,
+  .star-panel,
+  .feature-panel {
+    width: min(360px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+  }
+
+  .shape-panel {
+    width: min(340px, calc(100vw - 32px));
+  }
+
+  .shape-canvas {
+    max-width: 210px;
+    max-height: 210px;
+  }
+}
+
+@media (max-width: 480px) {
+  .feature-panel .weather-cache-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .feature-panel .weather-cache-input-wrap input {
+    width: 68px;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .shape-canvas {
+    max-width: 132px;
+    max-height: 132px;
   }
 }
 
