@@ -596,7 +596,7 @@ test.describe('request race guards', () => {
     await expect(wpCount(page)).toHaveCount(0);
   });
 
-  test('a waypoint can still be appended by map-click while a route plan is in flight', async ({ page }) => {
+  test('editing, undo, and progress-bar cancel stay live while a route plan is in flight', async ({ page }) => {
     const routeEvents = [];
     await openRaceApp(page, { routeDelayMs: 4000, routeEvents });
 
@@ -606,11 +606,18 @@ test.describe('request race guards', () => {
 
     expect(await page.evaluate(() => ({
       frozen: window.__mappingElfTestHooks?.mapManager?.isFrozen ?? null,
-      allowAppend: window.__mappingElfTestHooks?.mapManager?.allowAppendWhileFrozen ?? null,
-    }))).toEqual({ frozen: true, allowAppend: true });
+    }))).toEqual({ frozen: false });
 
+    // Adding a waypoint while planning cancels the in-flight plan and keeps going.
     await clickMap(page, 0.49, 0.64);
     await expect(wpCount(page)).toHaveCount(3);
+
+    // Progress-bar cancel button is visible during route planning and reverts to pre-plan state.
+    const cancelBtn = page.locator('#route-weather-busy-cancel');
+    await expect(cancelBtn).toBeVisible();
+    await cancelBtn.click();
+    await expect(overlay(page)).toHaveClass(/hidden/);
+    await expect(wpCount(page)).toHaveCount(1);
   });
 
   test('a superseded route request is aborted instead of blocking the fresh plan', async ({ page }) => {

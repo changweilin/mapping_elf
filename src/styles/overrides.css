@@ -175,6 +175,11 @@ html.left-handed .route-summary-bar {
 }
 
 /* Waypoint drop / trash zones swap sides to match map vs side panel */
+html.left-handed .waypoint-reorder-dock {
+  left: auto;
+  right: 12px;
+}
+
 html.left-handed .waypoint-trash-zone.is-map-drag {
   left: auto;
   right: 0;

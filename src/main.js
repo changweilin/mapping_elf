@@ -250,12 +250,21 @@ function hasRouteWeatherBusyTasks() {
   return routeWeatherBusyTasks.size > 0;
 }
 
-// lockScope: 'route' locks route editing + weather cards; 'edit' locks route
-// editing + card date/time (but leaves cards open/close/resize free) — used by the
-// weather/catchment data loads; 'weather-card' locks only weather cards; 'none' is
-// display-only (progress readout, no locking — e.g. a paused load).
+// lockScope: 'route' locks route editing + weather cards (e.g. GPX import);
+// 'route-plan' keeps route editing + undo/redo live so users can keep modifying
+// or cancel/revert mid-plan, while still locking weather cards and other long
+// computations; 'edit' locks route editing + card date/time (but leaves cards
+// open/close/resize free) — used by the weather/catchment data loads;
+// 'weather-card' locks only weather cards; 'none' is display-only (progress
+// readout, no locking — e.g. a paused load).
 function isRouteWeatherBusy() {
-  return Array.from(routeWeatherBusyTasks.values()).some(task => task.lockScope !== 'weather-card' && task.lockScope !== 'none');
+  return Array.from(routeWeatherBusyTasks.values()).some(
+    task => task.lockScope !== 'weather-card' && task.lockScope !== 'none' && task.lockScope !== 'route-plan'
+  );
+}
+
+function isRoutePlanningBusy() {
+  return Array.from(routeWeatherBusyTasks.values()).some(task => task.lockScope === 'route-plan');
 }
 
 function isWeatherCardInteractionLocked() {
@@ -420,7 +429,11 @@ function updateRouteWeatherBusyOverlay() {
   const cancelBtn = document.getElementById('route-weather-busy-cancel');
   const pausable = busy && hasPausableLoad();
   const paused = pausable && anyLoadPaused();
-  if (overlay) overlay.classList.toggle('is-paused', paused);
+  const routePlanCancellable = busy && isRoutePlanningBusy();
+  if (overlay) {
+    overlay.classList.toggle('is-paused', paused);
+    overlay.classList.toggle('is-route-plan-cancellable', routePlanCancellable && !paused);
+  }
   if (toggleBtn) {
     toggleBtn.classList.toggle('hidden', !pausable);
     if (pausable) {
@@ -429,9 +442,9 @@ function updateRouteWeatherBusyOverlay() {
     }
   }
   if (pausedBadge) pausedBadge.classList.toggle('hidden', !paused);
-  // X-cancel appears in the spinner's centre only while paused — cancelling
-  // outright is otherwise one accidental click away from a long weather/集水區 load.
-  if (cancelBtn) cancelBtn.classList.toggle('hidden', !paused);
+  // X-cancel appears in the spinner's centre while paused OR while a route plan
+  // is running (so the user can cancel route planning and revert to before edit).
+  if (cancelBtn) cancelBtn.classList.toggle('hidden', !paused && !routePlanCancellable);
 
   syncBusyDisabledControls(ROUTE_WEATHER_BUSY_DISABLE_SELECTOR, routeLocked, 'route-edit-control');
   syncBusyDisabledControls(WEATHER_CARD_BUSY_DISABLE_SELECTOR, weatherCardLocked, 'weather-edit-control');
@@ -607,7 +620,11 @@ function installRouteWeatherBusyGuard() {
     cancelBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      cancelActivePausableLoads();
+      if (hasPausableLoad() && anyLoadPaused()) {
+        cancelActivePausableLoads();
+      } else if (isRoutePlanningBusy() || activeRoutePlanAbort) {
+        cancelActiveRoutePlanAndRevert();
+      }
     });
   }
   const blockPointerEvent = (e) => {
@@ -1348,6 +1365,10 @@ let paceVersion = 0;
 let elevationVersion = 0;
 let routePlanRunSeq = 0;
 let activeRoutePlanAbort = null;   // AbortController for the in-flight route plan
+let activeRoutePlanBusyTask = null;
+let lastSettledRouteSnapshot = null;
+let routePlanBeforeSnapshot = null;
+let routePlanCancelledRevert = false;
 let geocodeRunSeq = 0;
 
 function bumpRouteVersion() {
@@ -1596,6 +1617,7 @@ function _captureSnapshot() {
     waypoints: mapManager.waypoints.map(([a, b]) => [a, b]),
     waypointIds: mapManager.waypoints.map((_, i) => mapManager.getWaypointMetadata(i)?.waypointId || null),
     customNames: JSON.parse(JSON.stringify(waypointCustomNames || {})),
+    routeMode: routeEngine.mode,
     roundTripMode,
     oLoopMode,
     importedTrackMode,
@@ -1604,6 +1626,7 @@ function _captureSnapshot() {
 
 function _snapsEqual(a, b) {
   if (!a || !b) return false;
+  if (a.routeMode && b.routeMode && a.routeMode !== b.routeMode) return false;
   if (a.roundTripMode !== b.roundTripMode) return false;
   if (a.oLoopMode !== b.oLoopMode) return false;
   if (a.importedTrackMode !== b.importedTrackMode) return false;
@@ -1624,9 +1647,17 @@ function historyRecord() {
   _updateHistoryButtons();
 }
 
-function _restoreSnapshot(snap) {
+function _restoreSnapshot(snap, { skipReplanIfUncached = false } = {}) {
   history.suppressed = true;
   try {
+    // Route mode (hiking / cycling / driving)
+    if (snap.routeMode && snap.routeMode !== routeEngine.mode) {
+      routeEngine.setMode(snap.routeMode);
+      try { localStorage.setItem(LS_ROUTE_MODE_KEY, snap.routeMode); } catch (_) { }
+      const routeModeRadio = document.querySelector(`input[name="route-mode"][value="${snap.routeMode}"]`);
+      if (routeModeRadio) routeModeRadio.checked = true;
+    }
+
     // Nav mode
     roundTripMode = snap.roundTripMode;
     oLoopMode = snap.oLoopMode;
@@ -1671,7 +1702,7 @@ function _restoreSnapshot(snap) {
   // Trigger a single routing pass with the restored waypoints.
   // Skip auto-geocode since names are already restored.
   skipAutoGeocode = true;
-  try { onWaypointsChanged(mapManager.waypoints); }
+  try { onWaypointsChanged(mapManager.waypoints, { skipReplanIfUncached }); }
   finally { skipAutoGeocode = false; }
   _updateHistoryButtons();
 }
@@ -1690,23 +1721,47 @@ function historyRedo() {
   showNotification('已取消復原', 'info', 1200);
 }
 
+function cancelActiveRoutePlanAndRevert() {
+  debouncedCalculateRoute.cancel?.();
+  routePlanCancelledRevert = true;
+  pendingUpdate = false;
+  invalidateRoutePlanRun();
+  if (activeRoutePlanBusyTask) {
+    const task = activeRoutePlanBusyTask;
+    activeRoutePlanBusyTask = null;
+    task.end();
+  }
+  const target = routePlanBeforeSnapshot || lastSettledRouteSnapshot;
+  routePlanBeforeSnapshot = null;
+  if (target && !_snapsEqual(target, _captureSnapshot())) {
+    // Unwind historyStack back to target if present so undo/redo stays aligned.
+    while (historyStack.canUndo()) {
+      const prev = historyStack.undo();
+      if (_snapsEqual(prev, target)) break;
+    }
+    _restoreSnapshot(target, { skipReplanIfUncached: true });
+  } else {
+    lastSettledRouteSnapshot = _captureSnapshot();
+    _updateHistoryButtons();
+  }
+  showNotification('已取消路線規劃，已恢復至變更前狀態', 'info', 1800);
+}
+
 function _updateHistoryButtons() {
-  // A data load ('edit' scope) keeps undo/redo live; a full route lock / imported
-  // track disables them. (These buttons are no longer in the blunt disable selector,
-  // so this is their single source of truth.)
+  // A data load ('edit' scope) or route plan ('route-plan' scope) keeps
+  // undo/redo live; a full route lock / imported track disables them.
   const frozen = !!importedTrackMode || (isRouteWeatherBusy() && !isDataLoadEditMode());
   const undoDisabled = frozen || !historyStack.canUndo();
   if (btnUndo) btnUndo.disabled = undoDisabled;
-  if (btnMapUndo) {
-    btnMapUndo.disabled = undoDisabled;
-    btnMapUndo.classList.toggle('hidden', undoDisabled);
-  }
   if (btnRedo) btnRedo.disabled = frozen || !historyStack.canRedo();
 }
 
 function historyInit() {
   historyStack.clear();
-  historyStack.push(_captureSnapshot());
+  const initial = _captureSnapshot();
+  historyStack.push(initial);
+  lastSettledRouteSnapshot = initial;
+  routePlanBeforeSnapshot = null;
   _updateHistoryButtons();
 }
 
@@ -2082,7 +2137,6 @@ const btnClearRoute = document.getElementById('btn-clear-route');
 const btnReplanRoute = document.getElementById('btn-replan-route');
 const btnReverseReplanRoute = document.getElementById('btn-reverse-replan-route');
 const btnUndo = document.getElementById('btn-undo');
-const btnMapUndo = document.getElementById('btn-map-undo');
 const btnRedo = document.getElementById('btn-redo');
 const btnResetDefaults = document.getElementById('btn-reset-defaults');
 const gpxFileInput = document.getElementById('gpx-file-input');
@@ -3834,7 +3888,6 @@ const starToolController = createStarToolController({
   btnClearRoute,
   btnExportGpx,
   btnImportGpx,
-  btnMapUndo,
   btnRedo,
   btnReplanRoute,
   btnResetDefaults,
@@ -4110,13 +4163,16 @@ async function applyRestoredRouteResult(restore) {
   }
 }
 
-async function onWaypointsChanged(waypoints) {
+async function onWaypointsChanged(waypoints, { skipReplanIfUncached = false } = {}) {
   cancelWeatherFetchForRouteReplan();
   cancelCatchmentFetchForRouteReplan();
   ensureWaypointIds();
   bumpWaypointVersion();
   invalidateRoutePlanRun();
   geocodeRunSeq += 1;
+  if (!routePlanBeforeSnapshot && !skipReplanIfUncached) {
+    routePlanBeforeSnapshot = lastSettledRouteSnapshot || (history.current ? history.current : null);
+  }
   // Record this state change for undo/redo (no-op if suppressed or unchanged).
   historyRecord();
   syncRouteHeaderButtons();
@@ -4167,8 +4223,13 @@ async function onWaypointsChanged(waypoints) {
 
   if (waypoints.length < 2) {
     // No routable geometry anymore — drop any cached computed route.
+    debouncedCalculateRoute.cancel?.();
+    if (isProcessing) routePlanCancelledRevert = true;
+    pendingUpdate = false;
     pendingRouteRestore = null;
     clearRouteResultCache();
+    lastSettledRouteSnapshot = _captureSnapshot();
+    routePlanBeforeSnapshot = null;
     if (waypoints.length === 1) {
       // Just 1 point, no route, but we still want to show weather
       mapManager.clearRoute();
@@ -4205,6 +4266,11 @@ async function onWaypointsChanged(waypoints) {
     const restore = pendingRouteRestore;
     pendingRouteRestore = null;
     if (restore.signature === routeStateSignature(waypoints)) {
+      debouncedCalculateRoute.cancel?.();
+      if (isProcessing) routePlanCancelledRevert = true;
+      pendingUpdate = false;
+      lastSettledRouteSnapshot = _captureSnapshot();
+      routePlanBeforeSnapshot = null;
       applyRestoredRouteResult(restore);
       return;
     }
@@ -4216,7 +4282,20 @@ async function onWaypointsChanged(waypoints) {
   const routeSig = routeStateSignature(waypoints);
   const sessionCached = routeResultSessionCache.get(routeSig);
   if (sessionCached) {
+    debouncedCalculateRoute.cancel?.();
+    if (isProcessing) routePlanCancelledRevert = true;
+    pendingUpdate = false;
+    lastSettledRouteSnapshot = _captureSnapshot();
+    routePlanBeforeSnapshot = null;
     applyRestoredRouteResult(sessionCached);
+    return;
+  }
+
+  if (skipReplanIfUncached) {
+    debouncedCalculateRoute.cancel?.();
+    pendingUpdate = false;
+    lastSettledRouteSnapshot = _captureSnapshot();
+    routePlanBeforeSnapshot = null;
     return;
   }
 
@@ -4234,6 +4313,7 @@ const debouncedCalculateRoute = debounce(async (waypoints) => {
   cancelCatchmentFetchForRouteReplan();
   isProcessing = true;
   pendingUpdate = false;
+  routePlanCancelledRevert = false;
   const routePlanSnapshot = createRoutePlanSnapshot(waypoints);
   const planAbort = new AbortController();
   activeRoutePlanAbort = planAbort;
@@ -4241,6 +4321,7 @@ const debouncedCalculateRoute = debounce(async (waypoints) => {
     title: '正在規劃路線',
     detail: '準備路線與高度資料...',
     progress: 8,
+    lockScope: 'route-plan',
     // Full-screen brand splash only for the cold first plan. A re-plan while the
     // user keeps placing waypoints gets the compact readout: a 256px logo over
     // the map on every single click is what "stuck on the loading bar" looks
@@ -4248,6 +4329,7 @@ const debouncedCalculateRoute = debounce(async (waypoints) => {
     centerBrand: allAlternatives.length === 0,
     allowAppend: true,
   });
+  activeRoutePlanBusyTask = busyTask;
 
   try {
     // Only on the cold first plan: the readout above already says 正在規劃路線 in
@@ -4319,6 +4401,8 @@ const debouncedCalculateRoute = debounce(async (waypoints) => {
         showNotification(altMsg, 'success', 2000);
         // Cache the computed result so a later page return can skip re-planning.
         persistRouteResult();
+        lastSettledRouteSnapshot = _captureSnapshot();
+        routePlanBeforeSnapshot = null;
         // Drawing-board flow: distance calibration + shape-similarity report.
         onShapeRoutePlanned();
       }
@@ -4341,15 +4425,21 @@ const debouncedCalculateRoute = debounce(async (waypoints) => {
           importedTrackMode,
         });
       }
-      pendingUpdate = true;
+      if (!routePlanCancelledRevert) {
+        pendingUpdate = true;
+      }
     }
   }
 
   if (activeRoutePlanAbort === planAbort) activeRoutePlanAbort = null;
+  if (activeRoutePlanBusyTask === busyTask) activeRoutePlanBusyTask = null;
   isProcessing = false;
+  const wasCancelledRevert = routePlanCancelledRevert;
+  routePlanCancelledRevert = false;
   busyTask.set({ detail: '完成', progress: 100 });
 
-  const shouldRunPendingRoute = pendingUpdate
+  const shouldRunPendingRoute = !wasCancelledRevert
+    && pendingUpdate
     && !importedTrackMode
     && mapManager.waypoints.length >= 2;
   if (shouldRunPendingRoute) {
@@ -4622,6 +4712,7 @@ function updateWaypointList(waypoints) {
   let lastDragClientX = null;
   let lastDragClientY = null;
   let dragCancelledByMultiTouch = false;
+  let detachListRightClickCancel = null;
 
   const startDrag = (item, idx, clientX, clientY) => {
     dragItem = item;
@@ -4658,6 +4749,11 @@ function updateWaypointList(waypoints) {
     document.addEventListener('touchmove', onMove, { passive: false });
     document.addEventListener('touchend', onEnd);
     document.addEventListener('touchcancel', onEnd);
+    detachListRightClickCancel?.();
+    detachListRightClickCancel = mapManager._dragAssist?.attachMouseRightClickCancel(() => {
+      dragCancelledByMultiTouch = true;
+      onEnd({ type: 'touchcancel' });
+    }) || null;
 
     // Show trash zone when sidebar drag starts
     mapManager.showTrashZone('list');
@@ -4725,6 +4821,8 @@ function updateWaypointList(waypoints) {
     document.removeEventListener('touchmove', onMove);
     document.removeEventListener('touchend', onEnd);
     document.removeEventListener('touchcancel', onEnd);
+    detachListRightClickCancel?.();
+    detachListRightClickCancel = null;
     document.body.classList.remove('route-list-dragging');
     const cancelledByMultiTouch = dragCancelledByMultiTouch || e.type === 'touchcancel';
     dragCancelledByMultiTouch = false;

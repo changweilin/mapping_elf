@@ -202,19 +202,20 @@ test('Phase B: explicit layer pills with offline map integration and map undo bu
   await expect(offlinePill).toBeVisible();
   await expect(offlinePill).toContainText('魯地圖測試');
 
-  // Floating map undo button appears after adding a waypoint and hides after undo.
-  const mapUndo = page.locator('#btn-map-undo');
-  await expect(mapUndo).toHaveClass(/hidden/);
+  // Duplicate floating map undo button was removed; route planning panel owns #btn-undo.
+  await expect(page.locator('#btn-map-undo')).toHaveCount(0);
+  await expect(page.locator('#btn-map-undo')).toHaveCount(0);
   await clickStable(page, '#btn-map-search');
   await page.locator('#map-search-input').fill('25.03396, 121.56447');
   await clickStable(page, '#btn-map-search-go');
   await clickStable(page, '#map-search-results .search-result-add');
   await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(1);
-  await expect(mapUndo).not.toHaveClass(/hidden/);
-  await expect(mapUndo).toBeEnabled();
-  await clickStable(page, '#btn-map-undo');
+  // Verify #btn-map-undo stays absent after adding a waypoint.
+  await clickStable(page, '#btn-toggle-panel');
+  await expect(page.locator('#btn-undo')).toBeEnabled();
+  await clickStable(page, '#btn-undo');
   await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(0);
-  await expect(mapUndo).toHaveClass(/hidden/);
+  await expect(page.locator('#btn-map-undo')).toHaveCount(0);
 
   expect(consoleErrors).toEqual([]);
 });

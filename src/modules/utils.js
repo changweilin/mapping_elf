@@ -253,12 +253,28 @@ export function samplePoints(points, maxSamples = 100) {
 
 export function debounce(fn, delay = 300) {
   let timer;
+  const debounced = (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      fn(...args);
+    }, delay);
+  };
+  debounced.cancel = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  return debounced;
+  // end debounce
+}
+/*
   return (...args) => {
     clearTimeout(timer);
     timer = setTimeout(() => fn(...args), delay);
   };
 }
 
+*/
 export function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }

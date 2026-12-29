@@ -5,6 +5,7 @@
 import L from 'leaflet';
 import { interpolateRouteColor, interpolateReturnColor, cumulativeDistances } from './utils.js';
 import { platform } from '../platform/index.js';
+import { WaypointDragAssist } from './waypointDragAssist.js';
 
 const TILE_LAYERS = {
   streets: {
@@ -225,6 +226,7 @@ export class MapManager {
     this._blockMapClickTimer = null;
     this._activeWaypointGestureDepth = 0;
     this._activeWaypointDragDepth = 0;
+    this._dragAssist = new WaypointDragAssist(this);
     this._pendingWaypointIconUpdates = new Set();
     this._pendingAllWaypointIconUpdate = false;
     this._weatherPopups = new Map(); // Inline marker weather cards (colIdx -> { marker, badge, slot })
@@ -740,6 +742,7 @@ export class MapManager {
     }).addTo(this.map);
     this._updateRubberBand(marker.getLatLng());
     this.showTrashZone('map');
+    this._dragAssist.beginDrag(marker);
   }
 
   _updateRubberBand(latlng) {
@@ -753,6 +756,7 @@ export class MapManager {
   }
 
   _stopRubberBand() {
+    this._dragAssist.endDrag();
     if (this.dragLine) {
       this.map.removeLayer(this.dragLine);
       this.dragLine = null;
@@ -1394,6 +1398,8 @@ export class MapManager {
     let _justDragged = false;
     let _isTouchActive = false;
     let _leafletDragStartLatLng = null;
+    let _leafletDragCancelled = false;
+    let _detachLeafletRightClick = null;
 
     const _enableDrag = () => {
       _dragModeActive = true;
@@ -1455,6 +1461,7 @@ export class MapManager {
     let _mousePendingClientX = 0, _mousePendingClientY = 0;
     let _mouseStartClientX = 0, _mouseStartClientY = 0;
     let _mouseGestureStarted = false;
+    let detachRightClickCancel = null;
     const startMouseLongPress = (oe) => {
       if (oe.button !== 0 || _dragModeActive) return;
       L.DomEvent.stop(oe);
@@ -1529,6 +1536,7 @@ export class MapManager {
         const moveTo = (clientX, clientY) => {
           if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
           const latlng = clientPointToLatLng(clientX, clientY, 'mouse', dragAnchorOffset);
+          this._dragAssist.updateDrag(marker, latlng, clientX, clientY);
           marker.setLatLng(latlng);
           this._updateRubberBand(latlng);
           this.updateTrashZoneHover(clientX, clientY);
@@ -1543,6 +1551,9 @@ export class MapManager {
           ev.stopPropagation();
           ev.preventDefault();
           const dropAction = this.getTrashZoneDropAction(ev?.clientX, ev?.clientY);
+          const assistDrop = this._dragAssist.captureDrop(ev?.clientX, ev?.clientY);
+          detachRightClickCancel?.();
+          detachRightClickCancel = null;
           _dragModeActive = false;
           _justDragged = true;
           this._blockMapClick();
@@ -1559,7 +1570,8 @@ export class MapManager {
               if (dropAction === 'delete') {
                 platform.vibrate([20, 40, 20]);
                 this.removeWaypoint(idx);
-              } else if (dropAction === 'cancel') {
+              } else if (dropAction === 'cancel' || this._dragAssist.applyCapturedDrop(assistDrop, marker, idx, dragStartLatLng)) {
+                if (dropAction === 'cancel')
                 marker.setLatLng(dragStartLatLng);
               } else {
                 const hasReleasePoint = Number.isFinite(ev?.clientX) && Number.isFinite(ev?.clientY);
@@ -1584,6 +1596,26 @@ export class MapManager {
         };
         document.addEventListener('mousemove', onMove, true);
         document.addEventListener('mouseup', onUp, true);
+        detachRightClickCancel = this._dragAssist.attachMouseRightClickCancel(() => {
+          _dragModeActive = false;
+          _justDragged = true;
+          this._blockMapClick();
+          this._stopRubberBand();
+          this.hideTrashZone();
+          setTimeout(() => { _justDragged = false; }, 150);
+          marker.getElement()?.classList.remove('is-dragging');
+          restoreMapDragging();
+          document.removeEventListener('mousemove', onMove, true);
+          document.removeEventListener('mouseup', onUp, true);
+          detachRightClickCancel?.();
+          detachRightClickCancel = null;
+          marker.setLatLng(dragStartLatLng);
+          this._endWaypointDrag();
+          if (_mouseGestureStarted) {
+            _mouseGestureStarted = false;
+            this._endWaypointGesture();
+          }
+        });
       }, 500);
 
       document.addEventListener('mousemove', onPendingMove, true);
@@ -1728,6 +1760,7 @@ export class MapManager {
           lastTouchClientY = clientY;
           if (countAsMove) didTouchDragMove = true;
           const latlng = clientPointToLatLng(clientX, clientY, 'touch', dragAnchorOffset);
+          this._dragAssist.updateDrag(marker, latlng, clientX, clientY);
           marker.setLatLng(latlng);
           this._updateRubberBand(latlng);
           this.updateTrashZoneHover(clientX, clientY);
@@ -1753,6 +1786,7 @@ export class MapManager {
           const cx = ct?.clientX ?? lastTouchClientX;
           const cy = ct?.clientY ?? lastTouchClientY;
           const dropAction = this.getTrashZoneDropAction(cx, cy);
+          const assistDrop = this._dragAssist.captureDrop(cx, cy);
           _dragModeActive = false;
           _isTouchActive = false;
           _justDragged = true;
@@ -1771,7 +1805,8 @@ export class MapManager {
               if (dropAction === 'delete') {
                 platform.vibrate([20, 40, 20]);
                 this.removeWaypoint(idx);
-              } else if (dropAction === 'cancel' || !didTouchDragMove) {
+              } else if (dropAction === 'cancel' || !didTouchDragMove || this._dragAssist.applyCapturedDrop(assistDrop, marker, idx, dragStartLatLng)) {
+                if (dropAction === 'cancel' || !didTouchDragMove)
                 marker.setLatLng(dragStartLatLng);
               } else {
                 const hasReleasePoint = Number.isFinite(cx) && Number.isFinite(cy);
@@ -2069,6 +2104,20 @@ export class MapManager {
     // 綁定 Leaflet 內建拖曳功能 (Desktop 右鍵後觸發) 的事件
     marker.on('dragstart', () => {
       _leafletDragStartLatLng = marker.getLatLng();
+      _leafletDragCancelled = false;
+      _detachLeafletRightClick?.();
+      _detachLeafletRightClick = this._dragAssist.attachMouseRightClickCancel(() => {
+        _leafletDragCancelled = true;
+        _detachLeafletRightClick?.();
+        _detachLeafletRightClick = null;
+        if (_leafletDragStartLatLng) marker.setLatLng(_leafletDragStartLatLng);
+        _disableDrag();
+        this._blockMapClick();
+        this._stopRubberBand();
+        this.hideTrashZone();
+        this._endWaypointDrag();
+        this._endWaypointGesture();
+      });
       this._startRubberBand(marker);
       this._beginWaypointGesture();
       this._beginWaypointDrag();
@@ -2080,11 +2129,13 @@ export class MapManager {
       const cy = oe?.clientY ?? oe?.touches?.[0]?.clientY;
       if (cx != null && cy != null) {
         this.updateTrashZoneHover(cx, cy);
+        this._dragAssist.updateDrag(marker, e.target.getLatLng(), cx, cy);
       } else {
         // Fallback: derive screen coords from marker's lat/lng
         const cp = this.map.latLngToContainerPoint(e.target.getLatLng());
         const r = this.map.getContainer().getBoundingClientRect();
         this.updateTrashZoneHover(cp.x + r.left, cp.y + r.top);
+        this._dragAssist.updateDrag(marker, e.target.getLatLng(), cp.x + r.left, cp.y + r.top);
       }
     });
 
@@ -2099,6 +2150,14 @@ export class MapManager {
         dropY = cp.y + r.top;
       }
       const dropAction = this.getTrashZoneDropAction(dropX, dropY);
+      _detachLeafletRightClick?.();
+      _detachLeafletRightClick = null;
+      if (_leafletDragCancelled) {
+        _leafletDragCancelled = false;
+        _leafletDragStartLatLng = null;
+        return;
+      }
+      const assistDrop = this._dragAssist.captureDrop(dropX, dropY);
       this._blockMapClick();
       this._stopRubberBand();
       this.hideTrashZone();
@@ -2112,6 +2171,8 @@ export class MapManager {
             this.removeWaypoint(idx);
           } else if (dropAction === 'cancel') {
             if (_leafletDragStartLatLng) marker.setLatLng(_leafletDragStartLatLng);
+          } else if (this._dragAssist.applyCapturedDrop(assistDrop, marker, idx, _leafletDragStartLatLng)) {
+            // handled by bottom reorder dock or high-overlap swap
           } else {
             this.waypoints[idx] = [pos.lat, pos.lng];
             this._lastPlacedCoordinate = { lat: pos.lat, lng: pos.lng, time: Date.now(), source: 'waypoint' };
@@ -2184,6 +2245,31 @@ export class MapManager {
     const tempSwapped = this.waypointLayerSwapped[index];
     this.waypointLayerSwapped[index] = this.waypointLayerSwapped[newIndex];
     this.waypointLayerSwapped[newIndex] = tempSwapped;
+
+    this._updateMarkerIcons();
+    this._emitWaypointChange();
+  }
+
+  swapWaypoints(indexA, indexB) {
+    if (
+      indexA < 0 || indexA >= this.waypoints.length ||
+      indexB < 0 || indexB >= this.waypoints.length ||
+      indexA === indexB
+    ) return;
+
+    const swapInArray = (arr) => {
+      const tmp = arr[indexA];
+      arr[indexA] = arr[indexB];
+      arr[indexB] = tmp;
+    };
+
+    swapInArray(this.waypoints);
+    swapInArray(this.waypointMarkers);
+    swapInArray(this.waypointLabels);
+    swapInArray(this.waypointWeather);
+    swapInArray(this.waypointColors);
+    swapInArray(this.waypointMetadata);
+    swapInArray(this.waypointLayerSwapped);
 
     this._updateMarkerIcons();
     this._emitWaypointChange();

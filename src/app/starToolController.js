@@ -1018,7 +1018,6 @@ export function createStarToolController(ctx) {
   });
 
   ctx.btnUndo.addEventListener('click', () => ctx.historyUndo());
-  ctx.btnMapUndo?.addEventListener('click', () => ctx.historyUndo());
   ctx.btnRedo?.addEventListener('click', () => ctx.historyRedo());
 
   window.addEventListener('keydown', (e) => {
