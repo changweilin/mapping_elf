@@ -18,7 +18,7 @@ Last updated: 2026-12-29
 | --- | --- | --- | --- | --- |
 | R1 | 阻塞（缺實機／Mac） | Native 實機驗證 | 1. Android 實機或可用模擬器跑完 `doc/native-app-qa.md`（含真實魯地圖 `.map`、`.zip` 主題與 `.rd5` 飛航模式離線算路）。<br>2. iOS 於 Mac/Xcode 編譯並驗證 `OfflineMapsPlugin.swift`、safe area、檔案匯入匯出、外部連結與 TestFlight readiness。 | `doc/native-app-qa.md` |
 | R2 | 阻塞（缺金鑰） | Android 正式簽章與內測上傳 | 配置 `.gitignore` 忽略之 `android/keystore.properties` 與 upload keystore，重建已簽章 `app-release.aab`（`npm run android:bundle:release`）並上傳 Google Play internal testing。 | `doc/app-deployment-plan.md` |
-| R3 | 待辦（上架前） | 商店與合規收斂 | 1. GitHub Pages `privacy.html` 已驗證 HTTP 200 且本機已補齊開發者（`CHANG WEI-LIN`）、聯絡信箱、具體圖磚供應商與英文摘要；待推送部署後覆核線上頁。<br>2. Google Play Data safety / Apple App Privacy 草稿已完成規範核對與修正（移除本機資料過度揭露、補列 `In-app search history`、驗證全 HTTPS 與無 `AD_ID`）；待實機補齊截圖並填入雙平台線上表單。<br>3. 已決議採方案 A（移除 `@capacitor/assets` devDependency，改於更換品牌素材時執行 `npx @capacitor/assets@4.0.0 generate`）；待本機執行 `npm.cmd uninstall @capacitor/assets` 更新 lockfile 並驗證 `npm.cmd audit` 歸零。 | `doc/privacy-data-flow.md`、`doc/app-store-disclosure-draft.md`、`doc/store-listing-draft.md` |
+| R3 | 阻塞（缺實機／商店表單） | 商店截圖與雙平台合規表單 | 1. 於實機／模擬器補齊商店截圖。<br>2. 依草稿將 Data safety / App Privacy 內容填入 Google Play Console 與 App Store Connect 線上表單。 | `doc/privacy-data-flow.md`、`doc/app-store-disclosure-draft.md`、`doc/store-listing-draft.md` |
 
 ## 驗證門檻
 
