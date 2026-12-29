@@ -16,11 +16,19 @@
   --text-secondary: #9ca3af;
   --text-muted: #8b95a5;
 
-  --accent-primary: #00FF7F;
+  --accent-primary: #22c58b;
   --accent-on-primary: #07120e;
   --accent-secondary: #007BFF;
-  --accent-gradient: linear-gradient(135deg, #00FF7F 0%, #007BFF 100%);
-  --accent-gradient-subtle: linear-gradient(135deg, rgba(0, 255, 127, 0.15) 0%, rgba(0, 123, 255, 0.15) 100%);
+  --accent-gradient: linear-gradient(135deg, #22c58b 0%, #0ea5e9 100%);
+  --accent-gradient-subtle: linear-gradient(135deg, rgba(34, 197, 139, 0.14) 0%, rgba(14, 165, 233, 0.14) 100%);
+  --z-map: 0;
+  --z-hud: 100;
+  --z-panel: 200;
+  --z-drawer: 950;
+  --z-popover: 1000;
+  --z-modal: 2000;
+  --z-toast: 9999;
+  --z-overlay: 10020;
 
   --danger: #f87171;
   --warning: #fbbf24;
@@ -12119,7 +12127,7 @@ html.left-handed .tv-live-hud {
   }
 
   .export-name-entry {
-    margin-top: 10px !important;
+    margin-top: 10px;
   }
 
   .pace-formula-note {
@@ -12127,6 +12135,33 @@ html.left-handed .tv-live-hud {
     padding: 8px 10px;
     line-height: 1.4;
   }
+}
+
+/* Modal Form Controls (extracted from index.html inline styles) */
+.export-name-entry {
+  margin-top: 16px;
+  padding: 0 4px;
+}
+
+.export-name-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--text-primary);
+}
+
+.export-name-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 38px;
+  font-size: 14px;
+}
+
+.mappack-import-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 8px 0;
 }
 
 /* 功能區彈出視窗（量測工具／繪圖板／魔法陣／天氣資訊／集水區）：

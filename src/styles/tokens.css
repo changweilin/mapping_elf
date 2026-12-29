@@ -1,0 +1,122 @@
+/* ======================================
+   Mapping Elf — Design Tokens & Theme Variables
+   Dark Cartographic Glassmorphism & Light Hikingbook Theme
+   ====================================== */
+
+:root {
+  /* Color Palette */
+  --bg-primary: #0f1117;
+  --bg-secondary: #161822;
+  --bg-tertiary: #1e2030;
+  --wt-return-bg: #28243e;
+  --bg-glass: rgba(18, 20, 30, 0.92);
+  --bg-glass-hover: rgba(26, 29, 44, 0.96);
+
+  --text-primary: #e8eaf0;
+  --text-secondary: #9ca3af;
+  --text-muted: #8b95a5;
+
+  --accent-primary: #22c58b;
+  --accent-on-primary: #07120e;
+  --accent-secondary: #007BFF;
+  --accent-gradient: linear-gradient(135deg, #22c58b 0%, #0ea5e9 100%);
+  --accent-gradient-subtle: linear-gradient(135deg, rgba(34, 197, 139, 0.14) 0%, rgba(14, 165, 233, 0.14) 100%);
+
+  /* Semantic Z-Index Scale */
+  --z-map: 0;
+  --z-hud: 100;
+  --z-panel: 200;
+  --z-drawer: 950;
+  --z-popover: 1000;
+  --z-modal: 2000;
+  --z-toast: 9999;
+  --z-overlay: 10020;
+
+  --danger: #f87171;
+  --warning: #fbbf24;
+  --success: #34d399;
+  --info: #60a5fa;
+
+  --border: rgba(255, 255, 255, 0.12);
+  --border-hover: rgba(255, 255, 255, 0.22);
+
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --shadow-glow: 0 0 20px rgba(110, 231, 183, 0.15);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --panel-width: 380px;
+  --toolbar-height: 56px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --bottom-panel-height: 190px;
+  /* How much height the floating UI yields to the bottom panel: the panel's own
+     height, capped so a fully expanded panel cannot push the map buttons and the
+     centred 功能面板 off the top of the screen (set in main.js). */
+  --bottom-panel-offset: 190px;
+  /* Reserved space for bottom bar buttons (reset to 0 now that tables are in popups) */
+  --bp-view-toggle-reserve: 114px;
+
+  --transition-fast: 0.15s ease;
+  --transition-normal: 0.25s ease;
+  --transition-smooth: 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Theme-aware Soft Backgrounds */
+  --bg-soft: rgba(255, 255, 255, 0.03);
+  --bg-soft-hover: rgba(255, 255, 255, 0.06);
+  --bg-overlay: rgba(255, 255, 255, 0.05);
+  --bg-glass-sub: rgba(255, 255, 255, 0.04);
+  --border-color: rgba(255, 255, 255, 0.1);
+  --border-color-strong: rgba(255, 255, 255, 0.2);
+}
+
+html {
+  color-scheme: dark;
+}
+
+/* Light Theme Overrides */
+html.light-theme {
+  --bg-primary: #f8fafc;
+  --bg-secondary: #ffffff;
+  --bg-tertiary: #f1f5f9;
+  --wt-return-bg: #eceaf9;
+  --bg-glass: rgba(255, 255, 255, 0.94);
+  --bg-glass-hover: rgba(255, 255, 255, 0.98);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+
+  /* Light mode: calmer Hikingbook-style trail green. */
+  --accent-primary: #008754;
+  --accent-on-primary: #ffffff;
+  --accent-secondary: #007BFF;
+  --accent-gradient: linear-gradient(135deg, #008754 0%, #0066CC 100%);
+  --accent-gradient-subtle: linear-gradient(135deg, rgba(0, 135, 84, 0.1) 0%, rgba(0, 102, 204, 0.1) 100%);
+
+  --danger: #ef4444;
+  --warning: #f59e0b;
+  --success: #10b981;
+  --info: #3b82f6;
+
+  --border: rgba(15, 23, 42, 0.14);
+  --border-hover: rgba(15, 23, 42, 0.24);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.1);
+  --shadow-md: 0 3px 12px rgba(15, 23, 42, 0.16);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --shadow-glow: 0 0 20px rgba(16, 185, 129, 0.15);
+
+  --bg-soft: rgba(0, 0, 0, 0.03);
+  --bg-soft-hover: rgba(0, 0, 0, 0.06);
+  --bg-overlay: rgba(0, 0, 0, 0.05);
+  --bg-glass-sub: rgba(0, 0, 0, 0.04);
+  --border-color: rgba(0, 0, 0, 0.1);
+  --border-color-strong: rgba(0, 0, 0, 0.2);
+  color-scheme: light;
+}

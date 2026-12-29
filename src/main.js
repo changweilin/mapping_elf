@@ -2,6 +2,7 @@
  * Mapping Elf — Main Entry
  */
 import 'leaflet/dist/leaflet.css';
+import './styles/tokens.css';
 import './styles/main.css';
 
 import { MapManager } from './modules/mapManager.js';
@@ -70,10 +71,10 @@ installNativeExternalLinkHandler();
 
 function getLocationPermissionHelpMessage() {
   const capacitor = window.Capacitor;
-  const platform = capacitor?.getPlatform?.() || 'web';
+  const platformName = capacitor?.getPlatform?.() || 'web';
   const isNativeApp = !!capacitor?.isNativePlatform?.();
 
-  if (isNativeApp && platform === 'android') {
+  if (isNativeApp && platformName === 'android') {
     return [
       '無法取得 GPS 位置，請開啟定位權限：',
       '',
@@ -86,7 +87,7 @@ function getLocationPermissionHelpMessage() {
     ].join('\n');
   }
 
-  if (isNativeApp && platform === 'ios') {
+  if (isNativeApp && platformName === 'ios') {
     return [
       '無法取得 GPS 位置，請開啟定位權限：',
       '',

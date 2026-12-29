@@ -1706,11 +1706,11 @@
         </label>
       </div>
       <div class="export-plan-summary" id="export-plan-summary" aria-live="polite"></div>
-      <div class="export-name-entry" style="margin-top: 16px; padding: 0 4px;">
+      <div class="export-name-entry">
         <label for="export-filename-input"
-          style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; color: var(--text-primary);">路線名稱</label>
-        <input type="text" id="export-filename-input" class="search-input" placeholder="輸入路線名稱..."
-          style="width: 100%; box-sizing: border-box; height: 38px; font-size: 14px;">
+          class="export-name-label">路線名稱</label>
+        <input type="text" id="export-filename-input" class="search-input export-name-input" placeholder="輸入路線名稱..."
+          autocomplete="off">
       </div>
       <div id="melmap-sub-options" class="export-options melmap-detail-options"
         style="display:none;">
@@ -1756,7 +1756,7 @@
           <span>設定與偏好</span>
         </label>
       </div>
-      <div id="mappack-import-meta" style="font-size: 12px; color: var(--text-dim, #888); margin: 8px 0;"></div>
+      <div id="mappack-import-meta" class="mappack-import-meta"></div>
       <div class="modal-actions">
         <button class="btn-secondary" id="btn-mappack-import-cancel">取消</button>
         <button class="btn-primary" id="btn-mappack-import-confirm">套用</button>

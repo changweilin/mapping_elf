@@ -71,88 +71,181 @@ function createAbortScope(timeoutMs, externalSignal = null) {
 
 /**
  * 2D KD-Tree for fast nearest-neighbor lookups in planar metric space O(log N).
+ *
+ * Uses flat TypedArrays (Float64Array coords + Int32Array tree links) built
+ * in-place with 3-way quickSelect in O(N log N) time and zero per-node object
+ * allocations, while preserving the exact query / queryK API.
  */
 export class KDTree2D {
   constructor(points) {
     this.points = points ? points.slice() : [];
-    this.root = this._build(this.points.slice(), 0);
+    const n = this.points.length;
+    this._n = n;
+    this._px = new Float64Array(n);
+    this._py = new Float64Array(n);
+    this._origIdx = new Int32Array(n);
+    this._left = new Int32Array(n);
+    this._right = new Int32Array(n);
+    this._axis = new Uint8Array(n);
+
+    for (let i = 0; i < n; i++) {
+      this._px[i] = this.points[i].x;
+      this._py[i] = this.points[i].y;
+      this._origIdx[i] = i;
+      this._left[i] = -1;
+      this._right[i] = -1;
+    }
+
+    this._root = n > 0 ? this._build(0, n - 1, 0) : -1;
   }
 
-  _build(points, depth) {
-    if (!points || points.length === 0) return null;
-    const axis = depth % 2; // 0 for x, 1 for y
-    points.sort((a, b) => (axis === 0 ? a.x - b.x : a.y - b.y));
-    const mid = Math.floor(points.length / 2);
-    return {
-      point: points[mid],
-      axis,
-      left: this._build(points.slice(0, mid), depth + 1),
-      right: this._build(points.slice(mid + 1), depth + 1),
-    };
+  _swap(i, j) {
+    if (i === j) return;
+    const px = this._px;
+    const py = this._py;
+    const oi = this._origIdx;
+    const tx = px[i]; px[i] = px[j]; px[j] = tx;
+    const ty = py[i]; py[i] = py[j]; py[j] = ty;
+    const to = oi[i]; oi[i] = oi[j]; oi[j] = to;
+  }
+
+  _quickSelect(lo, hi, k, axis) {
+    const arr = axis === 0 ? this._px : this._py;
+    while (lo < hi) {
+      const pivotVal = arr[(lo + hi) >> 1];
+      let lt = lo;
+      let i = lo;
+      let gt = hi;
+      while (i <= gt) {
+        const v = arr[i];
+        if (v < pivotVal) {
+          this._swap(lt++, i++);
+        } else if (v > pivotVal) {
+          this._swap(i, gt--);
+        } else {
+          i++;
+        }
+      }
+      if (k < lt) {
+        hi = lt - 1;
+      } else if (k > gt) {
+        lo = gt + 1;
+      } else {
+        return;
+      }
+    }
+  }
+
+  _build(lo, hi, depth) {
+    if (lo > hi) return -1;
+    const axis = depth & 1; // 0 for x, 1 for y
+    if (lo === hi) {
+      this._axis[lo] = axis;
+      return lo;
+    }
+    const mid = (lo + hi) >> 1;
+    this._quickSelect(lo, hi, mid, axis);
+    this._axis[mid] = axis;
+    this._left[mid] = this._build(lo, mid - 1, depth + 1);
+    this._right[mid] = this._build(mid + 1, hi, depth + 1);
+    return mid;
   }
 
   query(targetPt, filterFn = null) {
+    if (this._root === -1) return null;
     const qx = Array.isArray(targetPt) ? targetPt[0] : targetPt.x;
     const qy = Array.isArray(targetPt) ? targetPt[1] : targetPt.y;
-    let best = { node: null, distSq: Infinity };
+    const px = this._px;
+    const py = this._py;
+    const origIdx = this._origIdx;
+    const left = this._left;
+    const right = this._right;
+    const axisArr = this._axis;
+    const pts = this.points;
 
-    const search = (node) => {
-      if (!node) return;
-      const dx = qx - node.point.x;
-      const dy = qy - node.point.y;
+    let bestNode = null;
+    let bestDistSq = Infinity;
+
+    const search = (idx) => {
+      const dx = qx - px[idx];
+      const dy = qy - py[idx];
       const distSq = dx * dx + dy * dy;
-      if (distSq < best.distSq && (!filterFn || filterFn(node.point))) {
-        best.distSq = distSq;
-        best.node = node.point;
+      if (distSq < bestDistSq) {
+        const pt = pts[origIdx[idx]];
+        if (!filterFn || filterFn(pt)) {
+          bestDistSq = distSq;
+          bestNode = pt;
+        }
       }
-      const axisVal = node.axis === 0 ? dx : dy;
-      const first = axisVal <= 0 ? node.left : node.right;
-      const second = axisVal <= 0 ? node.right : node.left;
+      const axisVal = axisArr[idx] === 0 ? dx : dy;
+      const first = axisVal <= 0 ? left[idx] : right[idx];
+      const second = axisVal <= 0 ? right[idx] : left[idx];
 
-      search(first);
-      if (axisVal * axisVal < best.distSq) {
+      if (first !== -1) search(first);
+      if (second !== -1 && axisVal * axisVal < bestDistSq) {
         search(second);
       }
     };
 
-    search(this.root);
-    return best.node ? { node: best.node, distance: Math.sqrt(best.distSq) } : null;
+    search(this._root);
+    return bestNode ? { node: bestNode, distance: Math.sqrt(bestDistSq) } : null;
   }
 
   queryK(targetPt, k = 5, filterFn = null) {
-    if (k <= 0) return [];
+    if (k <= 0 || this._root === -1) return [];
     const qx = Array.isArray(targetPt) ? targetPt[0] : targetPt.x;
     const qy = Array.isArray(targetPt) ? targetPt[1] : targetPt.y;
-    const results = [];
+    const px = this._px;
+    const py = this._py;
+    const origIdx = this._origIdx;
+    const left = this._left;
+    const right = this._right;
+    const axisArr = this._axis;
+    const pts = this.points;
 
-    const search = (node) => {
-      if (!node) return;
-      const dx = qx - node.point.x;
-      const dy = qy - node.point.y;
+    const resNodes = new Array(k);
+    const resDistSq = new Float64Array(k);
+    let count = 0;
+
+    const search = (idx) => {
+      const dx = qx - px[idx];
+      const dy = qy - py[idx];
       const distSq = dx * dx + dy * dy;
 
-      if (!filterFn || filterFn(node.point)) {
-        if (results.length < k) {
-          results.push({ node: node.point, distSq, distance: Math.sqrt(distSq) });
-          results.sort((a, b) => a.distSq - b.distSq);
-        } else if (distSq < results[results.length - 1].distSq) {
-          results[results.length - 1] = { node: node.point, distSq, distance: Math.sqrt(distSq) };
-          results.sort((a, b) => a.distSq - b.distSq);
+      if (count < k || distSq < resDistSq[count - 1]) {
+        const pt = pts[origIdx[idx]];
+        if (!filterFn || filterFn(pt)) {
+          let pos = count < k ? count++ : count - 1;
+          while (pos > 0 && distSq < resDistSq[pos - 1]) {
+            resDistSq[pos] = resDistSq[pos - 1];
+            resNodes[pos] = resNodes[pos - 1];
+            pos--;
+          }
+          resDistSq[pos] = distSq;
+          resNodes[pos] = pt;
         }
       }
 
-      const worstDistSq = results.length < k ? Infinity : results[results.length - 1].distSq;
-      const axisVal = node.axis === 0 ? dx : dy;
-      const first = axisVal <= 0 ? node.left : node.right;
-      const second = axisVal <= 0 ? node.right : node.left;
+      const worstDistSq = count < k ? Infinity : resDistSq[count - 1];
+      const axisVal = axisArr[idx] === 0 ? dx : dy;
+      const first = axisVal <= 0 ? left[idx] : right[idx];
+      const second = axisVal <= 0 ? right[idx] : left[idx];
 
-      search(first);
-      if (axisVal * axisVal < worstDistSq) {
+      if (first !== -1) search(first);
+      if (second !== -1 && axisVal * axisVal < worstDistSq) {
         search(second);
       }
     };
 
-    search(this.root);
+    search(this._root);
+    const results = new Array(count);
+    for (let i = 0; i < count; i++) {
+      results[i] = {
+        node: resNodes[i],
+        distSq: resDistSq[i],
+        distance: Math.sqrt(resDistSq[i]),
+      };
+    }
     return results;
   }
 }

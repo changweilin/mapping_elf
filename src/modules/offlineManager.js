@@ -4,7 +4,7 @@
  */
 
 import { translatePhrase } from './i18n.js';
-import { showNotification as rawShowNotification } from './utils.js';
+import { haversineDistance, showNotification as rawShowNotification } from './utils.js';
 import { platform } from '../platform/index.js';
 import {
   OFFLINE_TILE_CACHE_NAME,
@@ -1040,7 +1040,7 @@ export class OfflineManager {
     const result = [coords[0]];
     let accDist = 0;
     for (let i = 1; i < coords.length; i++) {
-      accDist += this._haversine(coords[i - 1], coords[i]);
+      accDist += haversineDistance(coords[i - 1], coords[i]);
       if (accDist >= intervalMeters) {
         result.push(coords[i]);
         accDist = 0;

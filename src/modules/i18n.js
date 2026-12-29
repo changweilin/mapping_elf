@@ -1,3 +1,7 @@
+// i18n invariants:
+// 1. PHRASES is a single object literal — duplicate keys silently win by being last.
+// 2. translatePattern() ends with a generic "<label> n/m" rule for progress counters;
+//    add only the label to PHRASES instead of per-counter regexes.
 const LS_LANGUAGE_KEY = 'mappingElf_language';
 
 export const LANGUAGES = [

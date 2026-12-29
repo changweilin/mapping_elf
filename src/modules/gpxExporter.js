@@ -6,7 +6,7 @@
  *     weather: { key: { label, value } } }
  */
 
-import { orderWaypointsAlongTrack } from './utils.js';
+import { haversineDistance, orderWaypointsAlongTrack } from './utils.js';
 import { platform } from '../platform/index.js';
 
 export class GpxExporter {
@@ -314,12 +314,12 @@ export class GpxExporter {
 
   /** Haversine distance in metres between two lat/lon pairs. */
   static _distM(lat1, lon1, lat2, lon2) {
-    const R = 6_371_000;
-    const dLat = (lat2 - lat1) * Math.PI / 180;
-    const dLon = (lon2 - lon1) * Math.PI / 180;
-    const a = Math.sin(dLat / 2) ** 2
-            + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return haversineDistance([lat1, lon1], [lat2, lon2]);
+    /* delegated to utils.haversineDistance */
+
+
+
+
   }
 
   /**
