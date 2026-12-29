@@ -7,34 +7,42 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Dependencies & build
+node_modules/
+dist/
+dist-ssr/
+
+# Local config
 *.local
 *.local.json
-.claude/settings.local.json
-.claude/worktrees/
+
+# Testing & scratch
 test-results/
 scratch/
+
+# Asset backups
 assets/promos-*-backup/
 assets/promos-first-generated-after-plan/
 
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
+# Android local & signing
 android/local.properties
 android/keystore.properties
 android/*.jks
 android/*.keystore
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
 .DS_Store
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
-.ai_working
 
-# Agents
+# AI & agents
+.claude/settings.local.json
+.claude/worktrees/
 .agents/
-
+.ai_working
