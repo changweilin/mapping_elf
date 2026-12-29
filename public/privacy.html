@@ -111,10 +111,10 @@
 <body>
   <main>
     <h1>Mapping Elf 隱私政策</h1>
-    <p class="meta">最後更新：2026-12-26</p>
+    <p class="meta">開發者：CHANG WEI-LIN ｜ 最後更新：2026-12-29</p>
 
     <section class="panel">
-      <p>Mapping Elf 是一套路線規劃與戶外天氣輔助工具。本政策說明 App 與網頁版如何處理定位、路線、天氣查詢、匯入匯出檔案與離線地圖資料。</p>
+      <p>Mapping Elf（由 CHANG WEI-LIN 開發維護）是一套路線規劃與戶外天氣輔助工具。本政策說明 App 與網頁版如何處理定位、路線、天氣查詢、匯入匯出檔案與離線地圖資料。</p>
 
       <h2>我們不收集的資料</h2>
       <ul>
@@ -124,30 +124,41 @@
 
       <h2>儲存在裝置上的資料</h2>
       <ul>
-        <li>路線航點、地圖視角、主題、配速、天氣快取、收藏路線與版面設定可能儲存在瀏覽器或 App WebView 的本機儲存空間。</li>
-        <li>離線圖磚會儲存在 Cache Storage，方便你在網路不穩定時查看已快取的地圖範圍。</li>
-        <li>在 App 版中，你自行匯入的離線底圖（`.map`、`.mbtiles`）、地圖主題（`.xml`、`.zip`）與離線算路檔（`.rd5`）僅儲存在本機 App 私有空間（已排除系統雲端備份），不會上傳至任何伺服器。</li>
-        <li>`.melmap`、GPX、KML 匯出檔由你自行保存或分享，內容可能包含座標、航點名稱、日期時間、天氣欄位與偏好設定。</li>
+        <li>路線航點、地圖視角、主題、配速、天氣快取、收藏路線與版面設定可能儲存在瀏覽器或 App WebView 的本機儲存空間（<code>localStorage</code>）。</li>
+        <li>離線圖磚會儲存在 Cache Storage（<code>mapping-elf-tiles</code>），方便你在網路不穩定時查看已快取的地圖範圍。</li>
+        <li>在 App 版中，你自行匯入的離線底圖（<code>.map</code>、<code>.mbtiles</code>）、地圖主題（<code>.xml</code>、<code>.zip</code>）與離線算路檔（<code>.rd5</code>）僅儲存在本機 App 私有空間（已排除系統雲端備份，Android <code>allowBackup="false"</code>），不會上傳至任何伺服器。</li>
+        <li><code>.melmap</code>、GPX、KML 匯出檔由你自行保存或分享，內容可能包含座標、航點名稱、日期時間、天氣欄位與偏好設定。</li>
       </ul>
 
       <h2>送往第三方服務的資料</h2>
-      <p>當你使用特定功能時，Mapping Elf 會向第三方服務發出查詢。這些服務可能收到座標、路線點、搜尋字詞或天氣查詢條件。</p>
+      <p>當你使用特定功能時，Mapping Elf 會透過 HTTPS 向第三方服務發出查詢。這些服務可能收到座標、路線點、搜尋字詞、天氣查詢條件或標準網路連線資訊（如 IP 位址）。</p>
       <ul>
-        <li>BRouter 或 OSRM：用於線上路線規劃（若 Android App 已匯入對應區域之 `.rd5` 離線路網，可優先於本機完成算路）。</li>
-        <li>Open-Meteo：用於天氣與高度資料。</li>
-        <li>Nominatim 或 Overpass：用於地名搜尋、反查與繪圖轉路線之路網查詢。</li>
-        <li>Windy：只有在你主動開啟 Windy 連結時，相關座標與天氣檢視參數才會送出。</li>
-        <li>地圖圖磚供應商：用於線上地圖顯示與你主動建立的離線圖磚快取。</li>
+        <li>BRouter（<code>brouter.de</code>）或 OSRM（<code>router.project-osrm.org</code>）：用於線上路線規劃（若 Android App 已匯入對應區域之 <code>.rd5</code> 離線路網，可優先於本機完成算路）。</li>
+        <li>Open-Meteo（<code>api.open-meteo.com</code>）：用於高程（Elevation）、預報（Forecast）與歷史天氣（Archive）資料查詢。</li>
+        <li>Nominatim（<code>nominatim.openstreetmap.org</code>）與 Overpass（<code>overpass-api.de</code>）：用於地名搜尋、反查與繪圖轉路線之路網查詢。</li>
+        <li>Windy（<code>www.windy.com</code>）：只有在你主動開啟 Windy 連結時，相關座標與天氣檢視參數才會透過系統瀏覽器送出。</li>
+        <li>地圖圖磚供應商（CARTO、OpenTopoMap、Esri）：用於線上地圖顯示與你主動建立的離線圖磚快取。</li>
+        <li>介面字型與外部連結：頁面可能載入 Google Fonts（<code>fonts.googleapis.com</code>），並於「關於」區塊延遲載入無參照來源（<code>no-referrer</code>）之訪客計數徽章（<code>visitor-badge.one9x.com</code>）；GitHub、LinkedIn、問題回報 Google 表單與離線圖資下載站僅在你主動點擊時開啟。</li>
       </ul>
 
       <h2>定位權限</h2>
-      <p>定位功能只在你按下目前位置按鈕或允許瀏覽器/App 使用定位時啟用，用於把地圖移到你的所在位置或協助路線規劃。Mapping Elf 不會持續背景追蹤你的定位。</p>
+      <p>定位功能只在你按下目前位置按鈕或允許瀏覽器／App 使用定位時啟用，用於把地圖移到你的所在位置或協助路線規劃。Mapping Elf 不會持續背景追蹤你的定位。</p>
 
       <h2>資料刪除</h2>
-      <p>你可以在 App 內清除路線、刪除離線圖磚包與匯入的離線底圖／主題／路網檔、重置設定，或透過瀏覽器/App 系統設定清除 Mapping Elf 的網站資料。匯出的 GPX、KML、`.melmap` 檔案由你自行管理。</p>
+      <p>你可以在 App 內清除路線、刪除離線圖磚包與匯入的離線底圖／主題／路網檔、重置設定，或透過瀏覽器／App 系統設定清除 Mapping Elf 的網站資料。匯出的 GPX、KML、<code>.melmap</code> 檔案由你自行管理。</p>
 
       <h2>聯絡方式</h2>
-      <p>如有隱私或資料處理問題，可透過 App 內「問題回報」連結聯絡開發者。</p>
+      <p>開發者：CHANG WEI-LIN<br>
+      電子郵件：<a href="mailto:x111281@gmail.com">x111281@gmail.com</a><br>
+      問題回報表單：<a href="https://forms.gle/bZTR3jsQZ4hT7cbm6" target="_blank" rel="noopener">Mapping Elf 問題回報（Google 表單）</a></p>
+
+      <h2 lang="en">English Summary</h2>
+      <p lang="en">Mapping Elf is developed by CHANG WEI-LIN as a route-planning and outdoor weather utility. The app has no user accounts, payments, advertising SDKs, analytics SDKs, or cross-app tracking, and does not upload your routes to developer-owned servers.</p>
+      <ul lang="en">
+        <li><strong>On-device storage:</strong> Routes, waypoints, favorites, preferences, weather cache, cached map tiles, and user-imported offline maps/themes/routing files (<code>.map</code>, <code>.mbtiles</code>, <code>.xml</code>, <code>.zip</code>, <code>.rd5</code>) remain locally on your device (Android OS cloud backup is disabled).</li>
+        <li><strong>Third-party requests on user action:</strong> When you request routing, elevation, weather, place search, or map tiles, coordinates or search terms are sent over HTTPS to third-party services (BRouter, OSRM, Open-Meteo, Nominatim, Overpass, CARTO, OpenTopoMap, Esri). External links (Windy, GitHub, Google Forms, offline map downloads) open in your browser only when tapped.</li>
+        <li><strong>Deletion &amp; contact:</strong> Clear routes, offline packs, or app/site data anytime in-app or via OS/browser settings. For privacy inquiries, contact CHANG WEI-LIN at <a href="mailto:x111281@gmail.com">x111281@gmail.com</a> or via the <a href="https://forms.gle/bZTR3jsQZ4hT7cbm6" target="_blank" rel="noopener">feedback form</a>.</li>
+      </ul>
     </section>
   </main>
 </body>

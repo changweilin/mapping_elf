@@ -1,7 +1,7 @@
 # Mapping Elf Privacy Data Flow
 
 Created: 2026-05-18
-Reviewed: 2026-12-26
+Reviewed: 2026-12-29
 
 > Management note: privacy data-flow facts stay here, but release status, disclosure blockers, and next actions are centralized in [`../TODO.md`](../TODO.md).
 
@@ -9,10 +9,12 @@ This is a pre-app privacy inventory for future privacy policy, Google Play Data 
 
 ## Current Position
 
+- Developer / entity: `CHANG WEI-LIN` (`x111281@gmail.com`).
 - No account system.
 - No advertising SDK.
 - No payment flow.
 - No analytics or crash-reporting SDK is currently wired in the app source.
+- All external API endpoints in `src/` use HTTPS (verified 2026-12-29); Android manifest sets `android:allowBackup="false"` and declares only `INTERNET`, `ACCESS_COARSE_LOCATION`, and `ACCESS_FINE_LOCATION` (no `AD_ID`).
 - Route, weather, pace, layout, and preference data are stored locally in `localStorage` and optional `.melmap` files.
 
 ## Data Leaving The Device
@@ -25,10 +27,11 @@ This is a pre-app privacy inventory for future privacy policy, Google Play Data 
 | Weather lookup | Coordinate, date, hour | Open-Meteo Forecast/Archive APIs | Weather table and weather cards | Uses route/weather-point coordinates and selected dates. |
 | Reverse geocoding | Coordinate | Nominatim `https://nominatim.openstreetmap.org` | Place names for waypoints/search | Results may be cached locally. |
 | Overpass lookup | Coordinate area query | Overpass API `https://overpass-api.de/api/interpreter` | Nearby feature/name lookup and shape-to-route road graph extraction | Used as geocoding fallback/enrichment and when generating shape-based routes. |
-| Keyword search | Search query text and optional country code | Nominatim | Search results | Query text may include user-entered place names or coordinates. |
-| Windy link open | Coordinate, date/hour/layer/model in URL | Windy `https://www.windy.com` | External weather view | User explicitly opens the link. |
+| Keyword search | Search query text and optional country code | Nominatim | Search results | Query text may include user-entered place names or coordinates; OSMF Privacy Policy permits temporary logging/analysis of Nominatim queries. |
+| Windy link open | Coordinate, date/hour/layer/model in URL | Windy `https://www.windy.com` | External weather view | User explicitly opens the link in system browser. |
 | Map tile display | Viewport tile coordinates/URLs for selected layer | CARTO, OpenTopoMap, or Esri tile servers | Show the selected map layer | Tile URLs imply viewed map area and zoom level. |
 | Offline tile download | Tile coordinates/URLs for selected layer | Provider tile servers, only if an allow-listed provider is enabled | Cache map tiles into `.melmap` packs | Disabled for bundled public raster providers as of 2026-05-20 pending provider approval. Tile URLs imply map area and zoom range. |
+| UI font loading & About panel badge | Standard HTTP request metadata | Google Fonts (`https://fonts.googleapis.com`) and `https://visitor-badge.one9x.com` | Typography and lazy-loaded About visitor badge | Visitor badge uses `loading="lazy"` and `referrerpolicy="no-referrer"`. |
 | External profile/about & offline-resource links | Browser request metadata | GitHub, LinkedIn, demo site, Google Forms, Rudymap/BRouter download sites | About/contact links and optional user-initiated offline map/routing file downloads | User explicitly opens external links. |
 
 ## Data Stored Locally
@@ -47,8 +50,8 @@ This is a pre-app privacy inventory for future privacy policy, Google Play Data 
 
 ## App Store Disclosure Draft Basis
 
-- Approximate/precise location may be processed for route planning, map display, weather, elevation, and search. Offline tile export can also reveal an area/zoom range if a provider is explicitly allow-listed in the future.
-- User content may include saved routes, waypoint names, exported files, and favorites.
+- **On-device-only data exemption**: Routes, waypoint names, favorites, preferences, weather cache, and imported/exported files stay locally on-device (`allowBackup="false"` on Android) and are **not** declared as collected on Google Play Data safety or Apple App Privacy.
+- **Disclosed off-device types**: Precise location (coordinates sent on user action to routing/elevation/weather/geocoding/tile APIs) and in-app search queries (sent to Nominatim) are conservatively disclosed as **Collected / Data Not Linked to You** (Purpose: App Functionality, Tracking: No, Shared: No).
 - No tracking should be disclosed unless analytics, advertising, cross-app identifiers, or third-party tracking SDKs are added later.
 - Data is not linked to an account because the app currently has no account identity.
 

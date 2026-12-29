@@ -20,6 +20,21 @@ export default defineConfig(({ mode }) => ({
               priority: 10,
             },
             {
+              name: 'app-terrain',
+              test: /src[\\/]app[\\/]terrainViewerController\.js$/,
+              priority: 12,
+            },
+            {
+              name: 'app-drawing',
+              test: /src[\\/]app[\\/]drawingBoardController\.js$/,
+              priority: 12,
+            },
+            {
+              name: 'app-weather',
+              test: /src[\\/]app[\\/]weatherCardController\.js$/,
+              priority: 12,
+            },
+            {
               name: 'app-features',
               test: /src[\\/]app[\\/]/,
               priority: 10,
