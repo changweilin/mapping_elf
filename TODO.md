@@ -20,14 +20,11 @@ Last updated: 2026-12-29
 | R2 | 阻塞（缺金鑰） | Android 正式簽章與內測上傳 | 配置 `.gitignore` 忽略之 `android/keystore.properties` 與 upload keystore，重建已簽章 `app-release.aab`（`npm run android:bundle:release`）並上傳 Google Play internal testing。 | `doc/app-deployment-plan.md` |
 | R3 | 待辦（上架前） | 商店與合規收斂 | 1. 確認 GitHub Pages `privacy.html` 公開 URL 可正常開啟。<br>2. 補齊原生實機截圖並核對 Google Play Data safety / Apple App Privacy 線上表單。<br>3. 決策 dev-tool `@capacitor/assets` 剩餘 11 項 `npm audit` 警示（runtime `--omit=dev` 已為 0 漏洞）。 | `doc/privacy-data-flow.md`、`doc/app-store-disclosure-draft.md`、`doc/store-listing-draft.md` |
 
-### 工程與體驗優化主線（2026-12-29 Review 後排程）
+### 進階重構與體驗優化計畫（可選／低優先，按需排程）
 
 | 序 | 狀態 | 工作包 | 目標與範圍 |
 | --- | --- | --- | --- |
-| O1 | 進行中 | 記憶文件與 SKILL 瘦身 | 已精簡 `CLAUDE.md` 與 `TODO.md`；待於本機刪除 6 個過期 SKILL 與 5 份已完成歷史計畫文件。 |
-| O2 | 進行中 | 測試流程並行加速與整併 | Wave 1：並行 `scripts/run-unit-tests.mjs`＋Playwright 多 worker；Wave 2：新增 `test/helpers/fixtures.mjs`、`test/app-store.test.mjs`，將 5 份集水區 spec 整併為 `test/catchment.spec.js`（19 案例全數保留）；待驗證後移除 5 份舊檔並繼續整併其餘 spec。 |
-| O3 | 進行中 | 架構模組化與演算法優化 | Wave 1：修復 `main.js:73` `platform` 遮蔽 Bug 並收斂重複 Haversine；Wave 2：將 `gpsArtOptimizer.js` `KDTree2D` 升級為零配置 Flat TypedArray + 3-way quickSelect（O(N log N)）、建立 `src/app/appStore.js`；後續抽出主要 controller 並懶載 `star/*`。 |
-| O4 | 進行中 | UI 美感重設與操作精簡 | Wave 1：升級暗色主題色彩 token 與語義 `--z-*`；Wave 2：抽出 `src/styles/tokens.css`、清除匯出／匯入 modal 內聯 style 與 `!important`；後續整併重複搜尋列、側欄改為 3 分頁（規劃／顯示／檔案）、繪圖板進階設定摺疊。 |
+| P4 | 待排程 | 側欄分頁與搜尋列精簡 | 評估將側欄收斂為 3 分頁（規劃／顯示／檔案）並整併重複搜尋入口，兼顧手機／電腦操作直覺並維持既有 DOM ID 與 E2E 佈局契約。 |
 
 ## 驗證門檻
 

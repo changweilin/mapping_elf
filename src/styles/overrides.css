@@ -1,0 +1,439 @@
+/* ======== Phase A: Late-Cascade Touch & Mobile Sizing Overrides ========
+   Placed after base rules for .bp-chart-row, .bp-view-btn, .wt-ctrl-*, and
+   .star-icon-btn so responsive sizing and touch targets take effect. */
+@media (max-width: 768px) {
+  .bp-chart-row .elevation-chart-container {
+    height: 100px;
+  }
+
+  .bottom-panel.bp-mode-elev .bp-chart-row .elevation-chart-container {
+    flex-basis: 100px;
+    min-height: 70px;
+  }
+
+  .bp-view-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .star-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .wt-ctrl-adj {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+  }
+
+  .wt-ctrl-now {
+    height: 28px;
+    font-size: 11px;
+  }
+
+  .wt-ctrl-adj-row {
+    height: 30px;
+    gap: 3px;
+  }
+
+  .wt-ctrl-fetch {
+    height: 32px;
+    font-size: 12px;
+    padding: 0 8px;
+  }
+
+  .wt-ctrl-collapse {
+    top: 126px;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .bp-chart-row .elevation-chart-container {
+    height: 80px;
+  }
+
+  .bottom-panel.bp-mode-elev .bp-chart-row .elevation-chart-container {
+    flex-basis: 80px;
+    min-height: 60px;
+  }
+
+  .tv-info-body {
+    max-height: calc(100dvh - 160px);
+  }
+}
+
+@media (pointer: coarse) {
+  .bp-view-btn {
+    height: 34px;
+  }
+
+  .wt-ctrl-adj {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+  }
+}
+
+/* ======== Left-handed UI Mirror ======== */
+
+.handedness-toggle-btn {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.handedness-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid currentColor;
+  line-height: 1;
+}
+
+.handedness-badge-left {
+  display: none;
+}
+
+html.left-handed .handedness-badge-right {
+  display: none;
+}
+
+html.left-handed .handedness-badge-left {
+  display: inline-flex;
+}
+
+html.left-handed .handedness-toggle-btn {
+  color: var(--accent-primary);
+}
+
+/* Top toolbar: move hamburger menu to the left edge for left-thumb reach */
+html.left-handed .toolbar {
+  flex-direction: row-reverse;
+}
+
+/* Side panel docks on the left edge */
+html.left-handed .side-panel {
+  left: 0;
+  right: auto;
+  border-left: none;
+  border-right: 1px solid var(--border);
+  transform: translateX(-100%);
+}
+
+html.left-handed .side-panel.open {
+  transform: translateX(0);
+}
+
+/* Mirror side panel header so actions stay on the outer (left) edge */
+html.left-handed .side-panel-header {
+  flex-direction: row-reverse;
+}
+
+/* Flip widen/narrow arrows since panel now expands rightward */
+html.left-handed .side-panel-width-btn svg {
+  transform: scaleX(-1);
+}
+
+/* Floating map action buttons move to the right edge */
+html.left-handed .map-action-btns {
+  left: auto;
+  right: 10px;
+}
+
+/* Map search bar anchors beside the right-side zoom control */
+html.left-handed .map-search-bar {
+  left: auto;
+  right: 56px;
+}
+
+/* Map offline badge moves to the left edge (shifts right when panel opens on desktop) */
+html.left-handed .map-offline-badge {
+  left: 12px;
+  right: auto;
+  transition: left 0.3s ease, right 0.3s ease, top 0.2s ease, opacity 0.2s ease, transform var(--transition-fast);
+}
+
+/* Leaflet attribution sits on the bottom-left away from right-side action buttons */
+html.left-handed .leaflet-control-attribution {
+  border-radius: 0 var(--radius-sm) 0 0 !important;
+}
+
+/* Bottom panel view-toggle pill moves to the left edge */
+html.left-handed .bp-view-toggle {
+  left: 10px;
+  right: auto;
+}
+
+html.left-handed .route-summary-bar {
+  margin-left: calc(var(--bp-view-toggle-reserve) + 6px);
+  margin-right: 0;
+  padding: 2px 12px 7px 6px;
+}
+
+/* Waypoint drop / trash zones swap sides to match map vs side panel */
+html.left-handed .waypoint-trash-zone.is-map-drag {
+  left: auto;
+  right: 0;
+}
+
+html.left-handed .waypoint-trash-zone.is-list-drag {
+  left: 0;
+  right: auto;
+}
+
+/* 3D viewer corner panels mirror to the right side */
+html.left-handed .tv-info-panel {
+  left: auto;
+  right: 12px;
+}
+
+html.left-handed .tv-live-hud {
+  left: auto;
+  right: 12px;
+}
+
+@media (min-width: 769px) {
+  html.left-handed body:has(#side-panel.open) #bottom-panel {
+    left: var(--panel-width);
+    right: 0;
+  }
+
+  html.left-handed body:has(#side-panel.open) .map-offline-badge {
+    left: calc(var(--panel-width) + 12px);
+    right: auto;
+  }
+}
+
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
+  html.left-handed .route-summary-bar {
+    margin-left: calc(var(--bp-view-toggle-reserve) + 4px);
+    margin-right: 0;
+    padding: 1px 8px 5px 6px;
+    justify-content: flex-end;
+  }
+
+  html.left-handed .tv-info-panel {
+    left: auto;
+    right: 8px;
+  }
+
+  html.left-handed .tv-live-hud {
+    left: auto;
+    right: 8px;
+  }
+
+  .instr-group-desktop-only {
+    display: none;
+  }
+
+  .instructions-modal-box .instructions-content {
+    padding: 8px 6px !important;
+  }
+
+  .instructions-modal-box .instr-row {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+    margin-bottom: 12px !important;
+  }
+
+  .export-format-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .export-option-card {
+    padding: 8px;
+  }
+
+  .export-option-card small {
+    display: none;
+  }
+
+  .export-section-label {
+    margin: 10px 0 6px;
+  }
+
+  .export-preset-grid {
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .export-preset {
+    min-height: 34px;
+    padding: 6px 8px;
+  }
+
+  .export-plan-summary {
+    padding: 7px 9px;
+    margin-bottom: 8px;
+    font-size: 11px;
+  }
+
+  .export-name-entry {
+    margin-top: 10px;
+  }
+
+  .pace-formula-note {
+    font-size: 11px;
+    padding: 8px 10px;
+    line-height: 1.4;
+  }
+}
+
+/* Modal Form Controls (extracted from index.html inline styles) */
+.export-name-entry {
+  margin-top: 16px;
+  padding: 0 4px;
+}
+
+.export-name-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--text-primary);
+}
+
+.export-name-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 38px;
+  font-size: 14px;
+}
+
+.mappack-import-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 8px 0;
+}
+
+/* 功能區彈出視窗（量測工具／繪圖板／魔法陣／天氣資訊／集水區）：
+   加寬並允許覆蓋下方高度圖（#bottom-panel），盡量免除垂直捲動。 */
+.measure-panel {
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  padding: 0 14px 12px;
+  gap: 8px;
+}
+
+.measure-panel-head {
+  margin: 0 -14px 0;
+  padding: 10px 14px;
+}
+
+.shape-panel {
+  width: 340px;
+}
+
+.shape-canvas {
+  max-width: 240px;
+  max-height: 240px;
+  margin: 0 auto;
+  display: block;
+}
+
+.star-panel,
+.feature-panel {
+  width: 360px;
+}
+
+.star-section {
+  gap: 5px;
+  padding-bottom: 6px;
+}
+
+.feature-panel .weather-cache-settings-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.feature-panel .weather-cache-input-wrap input {
+  width: 52px;
+}
+
+@media (max-width: 768px) {
+  .measure-panel,
+  .star-panel,
+  .feature-panel {
+    width: min(360px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+  }
+
+  .shape-panel {
+    width: min(340px, calc(100vw - 32px));
+  }
+
+  .shape-canvas {
+    max-width: 210px;
+    max-height: 210px;
+  }
+}
+
+@media (max-width: 480px) {
+  .feature-panel .weather-cache-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .feature-panel .weather-cache-input-wrap input {
+    width: 68px;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .shape-canvas {
+    max-width: 132px;
+    max-height: 132px;
+  }
+}
+
+@media (max-width: 420px) {
+  .pace-top-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .waypoint-header-actions .interval-mode-controls {
+    gap: 4px;
+  }
+
+  .waypoint-header-actions .segment-interval-input {
+    width: 38px;
+  }
+}
+
+@media (max-width: 768px) {
+  html.left-handed .side-panel {
+    left: 0;
+    right: 0;
+    border-right: none;
+    transform: translateX(-100%);
+  }
+
+  html.left-handed .side-panel.open {
+    transform: translateX(0);
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  html.left-handed .side-panel {
+    left: 0;
+    right: auto;
+    border-left: none;
+    border-right: 1px solid var(--border);
+    transform: translateX(-100%);
+  }
+
+  html.left-handed .side-panel.open {
+    transform: translateX(0);
+  }
+
+  html.left-handed .bottom-panel:not(.bp-collapsed) {
+    padding-left: 0;
+    padding-right: 52px;
+  }
+}

@@ -190,14 +190,7 @@ export function createKeywordSearchController(ctx) {
 
 
 
-  function expandSearchSection() {
-    const body = document.getElementById('search-body');
-    const header = document.getElementById('search-toggle-header');
-    if (body?.classList.contains('collapsed')) {
-      body.classList.remove('collapsed');
-      header?.classList.remove('collapsed');
-    }
-  }
+  let updateGmapsHrefFn = null;
 
   function isMapSearchBarOpen() {
     const bar = document.getElementById('map-search-bar');
@@ -211,6 +204,7 @@ export function createKeywordSearchController(ctx) {
     bar.classList.remove('hidden');
     trigger?.setAttribute('aria-expanded', 'true');
     trigger?.setAttribute('aria-pressed', 'true');
+    updateGmapsHrefFn?.();
     const input = document.getElementById('map-search-input');
     input?.focus();
     input?.select();
@@ -225,10 +219,9 @@ export function createKeywordSearchController(ctx) {
     trigger?.setAttribute('aria-pressed', 'false');
   }
 
-  function renderSearchResults(items, resultsEl, { expandSideSection = true } = {}) {
+  function renderSearchResults(items, resultsEl) {
     const frozen = !!ctx.importedTrackMode;
     resultsEl.innerHTML = '';
-    if (expandSideSection) expandSearchSection();
     if (!items.length) {
       resultsEl.innerHTML = '<div class="search-result-empty">查無結果</div>';
       resultsEl.style.display = '';
@@ -280,83 +273,106 @@ export function createKeywordSearchController(ctx) {
   }
 
   function initKeywordSearch() {
-    const input = document.getElementById('search-input');
-    const btn = document.getElementById('btn-search');
-    const resultsEl = document.getElementById('search-results');
-    if (!input || !btn || !resultsEl) return;
+    const mapInput = document.getElementById('map-search-input');
+    const mapGoBtn = document.getElementById('btn-map-search-go');
+    const mapClearBtn = document.getElementById('btn-map-search-clear');
+    const mapCloseBtn = document.getElementById('btn-map-search-close');
+    const mapResultsEl = document.getElementById('map-search-results');
+    if (!mapInput || !mapResultsEl) return;
 
-    const runSearchInto = async (targetInput, targetResultsEl, expandSideSection) => {
-      const q = targetInput.value.trim();
-      if (!q) { targetResultsEl.style.display = 'none'; return; }
-      if (expandSideSection) expandSearchSection();
+    let searchRequestSeq = 0;
 
+    const syncClearButton = () => {
+      if (!mapClearBtn) return;
+      mapClearBtn.classList.toggle('hidden', mapInput.value.length === 0);
+    };
+
+    const gmapsLink = document.getElementById('search-gmaps-link');
+    const updateGmapsHref = () => {
+      if (!gmapsLink) return;
+      const q = mapInput.value.trim();
+      if (q) {
+        gmapsLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+      } else {
+        const c = ctx.mapManager.map.getCenter();
+        gmapsLink.href = `https://www.google.com/maps/search/?api=1&query=${c.lat.toFixed(6)},${c.lng.toFixed(6)}`;
+      }
+    };
+    updateGmapsHrefFn = updateGmapsHref;
+
+    const doMapSearch = async () => {
+      const q = mapInput.value.trim();
+      if (!q) {
+        searchRequestSeq += 1;
+        mapResultsEl.style.display = 'none';
+        return;
+      }
+
+      const seq = ++searchRequestSeq;
       // Direct coord input — skip network
       const coords = parseLatLngInput(q);
       if (coords) {
         renderSearchResults([{
           lat: coords[0], lon: coords[1],
           display_name: `座標: ${coords[0].toFixed(5)}, ${coords[1].toFixed(5)}`,
-        }], targetResultsEl, { expandSideSection });
+        }], mapResultsEl);
         return;
       }
 
-      targetResultsEl.innerHTML = '<div class="search-result-loading progress-inline">搜尋中…</div>';
-      targetResultsEl.style.display = '';
+      mapResultsEl.innerHTML = '<div class="search-result-loading progress-inline">搜尋中…</div>';
+      mapResultsEl.style.display = '';
       try {
         const items = await searchByKeyword(q, ctx.mapManager.map.getBounds());
-        renderSearchResults(items, targetResultsEl, { expandSideSection });
+        if (seq !== searchRequestSeq) return;
+        renderSearchResults(items, mapResultsEl);
       } catch (err) {
+        if (seq !== searchRequestSeq) return;
         console.error('Keyword search failed:', err);
-        targetResultsEl.innerHTML = '<div class="search-result-empty">搜尋失敗,請稍後再試</div>';
+        mapResultsEl.innerHTML = '<div class="search-result-empty">搜尋失敗,請稍後再試</div>';
       }
     };
 
-    const doSearch = () => runSearchInto(input, resultsEl, true);
-
-    btn.addEventListener('click', doSearch);
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
-      else if (e.key === 'Escape') { resultsEl.style.display = 'none'; }
+    mapGoBtn?.addEventListener('click', doMapSearch);
+    mapCloseBtn?.addEventListener('click', closeMapSearchBar);
+    mapClearBtn?.addEventListener('click', () => {
+      searchRequestSeq += 1;
+      mapInput.value = '';
+      mapResultsEl.style.display = 'none';
+      syncClearButton();
+      updateGmapsHref();
+      mapInput.focus();
+    });
+    mapInput.addEventListener('input', () => {
+      syncClearButton();
+      updateGmapsHref();
+    });
+    mapInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); doMapSearch(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeMapSearchBar(); }
     });
 
-    const mapInput = document.getElementById('map-search-input');
-    const mapGoBtn = document.getElementById('btn-map-search-go');
-    const mapCloseBtn = document.getElementById('btn-map-search-close');
-    const mapResultsEl = document.getElementById('map-search-results');
-    const doMapSearch = (mapInput && mapResultsEl)
-      ? () => runSearchInto(mapInput, mapResultsEl, false)
-      : null;
-
-    if (doMapSearch) {
-      mapGoBtn?.addEventListener('click', doMapSearch);
-      mapCloseBtn?.addEventListener('click', closeMapSearchBar);
-      mapInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); doMapSearch(); }
-        else if (e.key === 'Escape') { e.preventDefault(); closeMapSearchBar(); }
-      });
-    }
+    window.addEventListener('keydown', (e) => {
+      const key = e.key;
+      const isSlash = key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey;
+      const isCtrlK = (e.ctrlKey || e.metaKey) && !e.altKey && key.toLowerCase() === 'k';
+      if (!isSlash && !isCtrlK) return;
+      const target = e.target;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      if (document.querySelector('.modal-overlay:not(.hidden)')) return;
+      const tv = document.getElementById('terrain-viewer');
+      if (tv && !tv.classList.contains('hidden')) return;
+      e.preventDefault();
+      openMapSearchBar();
+    });
 
     ctx.refreshKeywordSearchResults = () => {
-      const hasVisibleResults = resultsEl.style.display !== 'none';
-      if (hasVisibleResults && input.value.trim()) doSearch();
-      if (doMapSearch && mapResultsEl.style.display !== 'none' && mapInput.value.trim()) doMapSearch();
+      if (mapResultsEl.style.display !== 'none' && mapInput.value.trim()) doMapSearch();
     };
 
-    const gmapsLink = document.getElementById('search-gmaps-link');
-    if (gmapsLink) {
-      const updateGmapsHref = () => {
-        const q = input.value.trim();
-        if (q) {
-          gmapsLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
-        } else {
-          const c = ctx.mapManager.map.getCenter();
-          gmapsLink.href = `https://www.google.com/maps/search/?api=1&query=${c.lat.toFixed(6)},${c.lng.toFixed(6)}`;
-        }
-      };
-      updateGmapsHref();
-      input.addEventListener('input', updateGmapsHref);
-      ctx.mapManager.map.on('moveend zoomend', updateGmapsHref);
-    }
+    syncClearButton();
+    updateGmapsHref();
+    ctx.mapManager.map.on('moveend zoomend', updateGmapsHref);
   }
 
   function resetToDefaults() {

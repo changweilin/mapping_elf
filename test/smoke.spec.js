@@ -13,7 +13,7 @@ async function openApp(page) {
 
   await page.goto('/');
   await expect(page.locator('#map')).toBeVisible();
-  await expect(page.locator('#file-management-toggle-header')).toBeVisible();
+  await expect(page.locator('#side-panel-tabs')).toBeVisible();
   await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
 
   return consoleErrors;
@@ -46,12 +46,15 @@ async function openSidePanel(page) {
   await expect(panel).toHaveClass(/open/);
 }
 
-async function openRouteLibrary(page) {
-  const body = page.locator('#file-management-body');
+async function openRouteLibrary(page, section = 'saved') {
+  await openSidePanel(page);
+  await clickStable(page, '[data-side-tab="files"]');
+  await expect(page.locator('#side-tabpanel-files')).toBeVisible();
+  const body = page.locator(`#route-library-tab-${section}`);
   await expect(body).toBeAttached();
   const className = await body.getAttribute('class');
   if (className?.includes('collapsed')) {
-    await clickStable(page, '#file-management-toggle-header h3');
+    await clickStable(page, `#route-library-${section}-toggle-header h3`);
   }
   await expect(body).not.toHaveClass(/collapsed/);
 }
@@ -75,8 +78,14 @@ test('app shell loads without console errors', async ({ page }) => {
   );
   await expect(page.locator('#route-toggle-header #btn-favorite-add')).toHaveCount(0);
   await expect(page.locator('#route-toggle-header #btn-export-gpx')).toHaveCount(0);
-  await expect(page.locator('#file-management-toggle-header #btn-panel-narrow')).toHaveCount(0);
+  await expect(page.locator('#file-management-header #btn-panel-narrow')).toHaveCount(0);
   await expect(page.locator('#instructions-section')).toHaveCount(0);
+  // Single search entrypoint: sidebar search section is removed.
+  await expect(page.locator('#search-section')).toHaveCount(0);
+  await expect(page.locator('#search-input')).toHaveCount(0);
+  // Flat 3-tab structure with zero nested route-library tabs.
+  await expect(page.locator('#side-panel-tabs [role="tab"]')).toHaveCount(3);
+  await expect(page.locator('.route-library-tabs')).toHaveCount(0);
   await expect(page.locator('#side-panel-header #btn-panel-narrow')).toBeVisible();
   await expect(page.locator('#side-panel-header .panel-width-btn').first()).toHaveAttribute('id', 'btn-panel-widen');
   await expect(page.locator('#side-panel-header .panel-width-btn').last()).toHaveAttribute('id', 'btn-panel-narrow');
@@ -89,13 +98,33 @@ test('app shell loads without console errors', async ({ page }) => {
   await expect(page.locator('#instructions-modal .instructions-content .instr-group').first()).toBeVisible();
   await page.locator('#btn-instructions-close').click();
   await expect(page.locator('#instructions-modal')).toHaveClass(/hidden/);
-  await expect(page.locator('#file-management-toggle-header .h3-label')).toHaveText(/我的最愛|Favorites/);
-  await expect(page.locator('#file-management-toggle-header #btn-favorite-add')).toBeVisible();
-  await expect(page.locator('#file-management-toggle-header #btn-import-gpx')).toBeVisible();
-  await expect(page.locator('#file-management-toggle-header #btn-export-gpx')).toBeVisible();
-  await expect(page.locator('#file-management-toggle-header #btn-favorite-add')).toHaveAttribute('aria-label', '加到最愛');
-  await expect(page.locator('#file-management-toggle-header #btn-export-gpx')).toHaveAttribute('aria-label', /匯出|Export/);
-  await openRouteLibrary(page);
+
+  // 顯示 tab mirrors weather/catchment display controls bidirectionally.
+  await clickStable(page, '[data-side-tab="display"]');
+  await expect(page.locator('#side-tabpanel-display')).toBeVisible();
+  await expect(page.locator('#waypoint-settings-body')).not.toHaveClass(/collapsed/);
+  await expect(page.locator('#mirror-weather-enable')).toBeChecked();
+  await page.locator('#mirror-weather-enable').uncheck();
+  await expect(page.locator('#weather-enable')).not.toBeChecked();
+  await page.locator('#mirror-show-waypoint-weather-icon').uncheck();
+  await expect(page.locator('#show-waypoint-weather-icon')).not.toBeChecked();
+  await clickStable(page, '#btn-display-open-weather');
+  await expect(page.locator('#weather-panel')).not.toHaveClass(/hidden/);
+  await page.locator('#weather-enable').check();
+  await expect(page.locator('#mirror-weather-enable')).toBeChecked();
+  await page.locator('#show-waypoint-weather-icon').check();
+  await expect(page.locator('#mirror-show-waypoint-weather-icon')).toBeChecked();
+  await clickStable(page, '#btn-weather-close');
+
+  // 檔案 tab: flat summary header + 3 flat collapsible sections.
+  await openRouteLibrary(page, 'saved');
+  await expect(page.locator('#file-management-header .h3-label')).toHaveText(/目前路線|Current route/);
+  await expect(page.locator('#file-management-header #btn-favorite-add')).toBeVisible();
+  await expect(page.locator('#file-management-header #btn-import-gpx')).toBeVisible();
+  await expect(page.locator('#file-management-header #btn-export-gpx')).toBeVisible();
+  await expect(page.locator('#file-management-header #btn-favorite-add')).toHaveAttribute('aria-label', '加到最愛');
+  await expect(page.locator('#file-management-header #btn-export-gpx')).toHaveAttribute('aria-label', /匯出|Export/);
+  await openRouteLibrary(page, 'offline');
   await expect(page.locator('#elevation-chart-container')).toBeVisible();
   await expect(page.locator('#chart-empty')).toBeVisible();
   await page.evaluate(() => {
@@ -117,16 +146,22 @@ test('app shell loads without console errors', async ({ page }) => {
   await clickStable(page, '#btn-weather-quick-view');
   await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-weather/);
 
-  // Map-side search entry opens the lightweight floating search bar without opening the side panel.
+  // Single map-side search entry opens without opening the side panel.
   await clickStable(page, '#btn-toggle-panel');
   await expect(page.locator('#side-panel')).not.toHaveClass(/open/);
   await clickStable(page, '#btn-map-search');
   await expect(page.locator('#map-search-bar')).toBeVisible();
   await expect(page.locator('#side-panel')).not.toHaveClass(/open/);
   await expect(page.locator('#map-search-input')).toBeFocused();
+  await expect(page.locator('#map-search-bar #search-gmaps-link')).toBeVisible();
   await page.locator('#map-search-input').fill('25.03396, 121.56447');
+  await expect(page.locator('#btn-map-search-clear')).not.toHaveClass(/hidden/);
   await clickStable(page, '#btn-map-search-go');
   await expect(page.locator('#map-search-results .search-result-item').first()).toBeVisible();
+  await clickStable(page, '#btn-map-search-clear');
+  await expect(page.locator('#map-search-input')).toHaveValue('');
+  await expect(page.locator('#map-search-results')).toBeHidden();
+  await expect(page.locator('#btn-map-search-clear')).toHaveClass(/hidden/);
   await clickStable(page, '#btn-map-search-close');
   await expect(page.locator('#map-search-bar')).toHaveClass(/hidden/);
 
@@ -135,7 +170,8 @@ test('app shell loads without console errors', async ({ page }) => {
   await openSidePanel(page);
   await expect(page.locator('#side-panel-header #language-select')).toBeVisible();
 
-  // About Me starts collapsed and expands on header click.
+  // About Me lives inside the 檔案 tab, starts collapsed, and expands on header click.
+  await clickStable(page, '[data-side-tab="files"]');
   await expect(page.locator('#about-me-body')).toHaveClass(/collapsed/);
   await clickStable(page, '#about-me-toggle-header');
   await expect(page.locator('#about-me-body')).not.toHaveClass(/collapsed/);
@@ -328,10 +364,11 @@ test('Phase C: browse lock, GPS continuous follow, and map offline status badge'
   await expect(badge).not.toHaveClass(/hidden/);
   await expect(badge).toHaveAttribute('data-offline-state', 'offline-no-cache');
 
-  // Clicking badge opens the offline tab in the side panel.
+  // Clicking badge opens the 檔案 tab and expands the offline section in the side panel.
   await clickStable(page, '#map-offline-badge');
   await expect(page.locator('#side-panel')).toHaveClass(/open/);
-  await expect(page.locator('#route-library-tab-offline')).toHaveClass(/active/);
+  await expect(page.locator('#side-tab-files')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#route-library-tab-offline')).not.toHaveClass(/collapsed/);
 
   // Back online hides badge again.
   await page.evaluate(() => {

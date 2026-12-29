@@ -95,8 +95,7 @@ async function clickMapAnchor(page, anchor = ANCHOR) {
     const map = window.__mappingElfTestHooks?.mapManager?.map;
     if (map) map.panBy([300, 0], { animate: false });
   });
-  // Wait two animation frames for Leaflet to flush container transforms after panBy.
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.waitForTimeout(400);
   const box = await page.locator('#map').boundingBox();
   const pt = await page.evaluate((a) => window.__mappingElfTestHooks.mapManager.map.latLngToContainerPoint(a), anchor);
   const clickPos = { x: Math.round(box.x + pt.x), y: Math.round(box.y + pt.y) };
@@ -211,7 +210,8 @@ test.describe('catchment master toggle', () => {
       '#wp-detail-catchment', '#im-detail-catchment',
       '#btn-catchment-quick-fetch', '#btn-catchment-quick-view'];
     for (const sel of gated) await expect(page.locator(sel)).toBeDisabled();
-    await expect(page.locator('.wpm-row-label.catchment-gated')).toHaveClass(/is-locked/);
+    await expect(page.locator('#catchment-panel .wpm-row-label.catchment-gated')).toHaveClass(/is-locked/);
+    await expect(page.locator('#display-overlays-section .wpm-row-label.catchment-gated')).toHaveClass(/is-locked/);
 
     await page.locator('#catchment-enable-block').check();
     for (const sel of gated) await expect(page.locator(sel)).toBeEnabled();

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createAppStore } from '../src/app/appStore.js';
+import { createUndoHistory } from '../src/app/undoHistory.js';
 import { KDTree2D } from '../src/modules/gpsArtOptimizer.js';
 
 // 1. appStore: patch, subscribe, wildcard, bumpVersion, reset
@@ -26,9 +27,30 @@ import { KDTree2D } from '../src/modules/gpsArtOptimizer.js';
 
   assert.throws(() => store.patch('nonexistent', {}), /Unknown appStore slice/);
 
+  // New P3 slices exist with sensible defaults
+  assert.equal(store.getSlice('pace').unit, 'kmh');
+  assert.equal(store.getSlice('pace').calibrationFactor, 1);
+  assert.equal(store.getSlice('favorites').max, 10);
+  assert.equal(store.getSlice('elevationMarkers').showWpIcon, true);
+
+  store.patch('pace', { unit: 'minkm', calibrationEnabled: true, calibrationFactor: 1.15 });
+  assert.equal(store.getSlice('pace').unit, 'minkm');
+  assert.equal(store.getSlice('pace').calibrationEnabled, true);
+
+  store.patch('favorites', { count: 2, currentSavedId: 'fav-1' });
+  assert.equal(store.getSlice('favorites').count, 2);
+  assert.equal(store.getSlice('favorites').currentSavedId, 'fav-1');
+
+  store.patch('elevationMarkers', { count: 7, showImIcon: false });
+  assert.equal(store.getSlice('elevationMarkers').count, 7);
+  assert.equal(store.getSlice('elevationMarkers').showImIcon, false);
+
   store.reset();
   assert.equal(store.getSlice('route').mode, 'walking');
   assert.equal(store.getVersion('route'), 0);
+  assert.equal(store.getSlice('pace').unit, 'kmh');
+  assert.equal(store.getSlice('favorites').count, 0);
+  assert.equal(store.getSlice('elevationMarkers').count, 0);
   unsubAll();
 }
 
@@ -85,4 +107,30 @@ import { KDTree2D } from '../src/modules/gpsArtOptimizer.js';
   }
 }
 
-console.log('app-store + KDTree2D unit tests passed.');
+// 3. Bounded Undo/Redo History Stack
+{
+  const h = createUndoHistory({ maxEntries: 3 });
+  assert.equal(h.canUndo(), false);
+  assert.equal(h.canRedo(), false);
+  assert.equal(h.undo(), null);
+
+  assert.equal(h.push({ wps: [1] }), true);
+  assert.equal(h.push({ wps: [1] }), false); // duplicate suppressed
+  assert.equal(h.push({ wps: [1, 2] }), true);
+  assert.equal(h.push({ wps: [1, 2, 3] }), true);
+  assert.equal(h.push({ wps: [1, 2, 3, 4] }), true); // trims oldest to stay <= 3
+  assert.equal(h.size, 3);
+  assert.deepEqual(h.undo(), { wps: [1, 2, 3] });
+  assert.equal(h.canRedo(), true);
+  assert.deepEqual(h.redo(), { wps: [1, 2, 3, 4] });
+  assert.deepEqual(h.undo(), { wps: [1, 2, 3] });
+  // Pushing after undo drops redo tail
+  assert.equal(h.push({ wps: [1, 2, 99] }), true);
+  assert.equal(h.canRedo(), false);
+  h.replaceCurrent({ wps: [1, 2, 100] });
+  assert.deepEqual(h.current(), { wps: [1, 2, 100] });
+  h.clear();
+  assert.equal(h.size, 0);
+}
+
+console.log('app-store + undoHistory + KDTree2D unit tests passed.');

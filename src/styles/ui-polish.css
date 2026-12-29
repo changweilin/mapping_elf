@@ -1,0 +1,152 @@
+/* ======================================
+   Mapping Elf — UI Polish & Ergonomics Layer
+   Cartographic glassmorphism depth, scannable group bands,
+   accessible focus rings, tactile micro-interactions, and
+   reduced-motion respect. Preserves all layout contracts.
+   ====================================== */
+
+/* 1. Layered Glass Surface Depth */
+.modal-overlay {
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.favorites-hint {
+  margin: 0 0 12px;
+}
+
+.side-panel,
+.measure-panel,
+.modal-box {
+  box-shadow:
+    var(--shadow-lg),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html.light-theme .side-panel,
+html.light-theme .measure-panel,
+html.light-theme .modal-box {
+  box-shadow:
+    var(--shadow-lg),
+    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+/* 2. Side Panel Sticky Top Bar */
+.side-panel-sticky-top {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.panel-section .collapsible-header {
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.panel-section .collapsible-header:hover {
+  background-color: var(--bg-soft-hover);
+}
+
+/* 3. Accessible Keyboard Focus Rings & Tactile Press States */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.icon-btn,
+.shape-preset-chip,
+.bp-view-btn,
+.measure-mode-btn,
+.btn-primary,
+.btn-secondary {
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    transform 0.1s ease,
+    box-shadow var(--transition-fast);
+}
+
+.icon-btn:not(:disabled):active,
+.shape-preset-chip:not(:disabled):active,
+.btn-primary:not(:disabled):active,
+.btn-secondary:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+/* 4. Primary Action Subtle Glow */
+.btn-primary:not(:disabled):hover,
+.shape-action-btn--primary:not(:disabled):hover {
+  box-shadow: 0 0 0 1px rgba(34, 197, 139, 0.35), var(--shadow-glow);
+}
+
+/* 5. Clean Subtle Scrollbars */
+.side-panel::-webkit-scrollbar,
+.measure-panel::-webkit-scrollbar,
+.bp-weather-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.side-panel::-webkit-scrollbar-thumb,
+.measure-panel::-webkit-scrollbar-thumb,
+.bp-weather-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-hover);
+  border-radius: 999px;
+}
+
+.side-panel::-webkit-scrollbar-track,
+.measure-panel::-webkit-scrollbar-track,
+.bp-weather-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 6. Instructions Modal Layout (extracted from index.html inline styles) */
+.instructions-content {
+  padding: 12px 14px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.instructions-content .instr-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.instructions-content .instr-title {
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.instructions-content .instr-list {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.6;
+}
+
+@media (max-width: 600px) {
+  .instructions-content .instr-row {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+
+/* 7. Respect User Reduced Motion Preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

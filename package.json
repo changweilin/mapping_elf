@@ -20,7 +20,7 @@
     "test:unit": "node scripts/run-unit-tests.mjs",
     "test:fast": "npm run test:unit && npm run test:chunks",
     "test:e2e": "npm run build:web && node test/run-playwright-with-preview.mjs --grep-invert @perf",
-    "test:e2e:smoke": "node test/run-playwright-with-preview.mjs test/smoke.spec.js test/cache-versioning.spec.js test/bottom-bar-icon-toggles.spec.js test/import-export.spec.js",
+    "test:e2e:smoke": "node test/run-playwright-with-preview.mjs test/smoke.spec.js test/cache-versioning.spec.js test/bottom-panel.spec.js test/import-export.spec.js",
     "test:smoke": "node test/run-playwright-with-preview.mjs --grep-invert @perf",
     "test:chunks": "node test/chunk-output.mjs",
     "test:numeric": "node test/numeric-regression.mjs",

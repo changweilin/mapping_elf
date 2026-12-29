@@ -444,12 +444,6 @@ export function createWeatherCardController(ctx) {
       return;
     }
 
-    const searchResults = document.getElementById('search-results');
-    if (searchResults && searchResults.style.display !== 'none') {
-      searchResults.style.display = 'none';
-      return;
-    }
-
     if (ctx.sidePanel?.classList.contains('open')) {
       ctx.sidePanel.classList.remove('open');
       return;
@@ -1313,11 +1307,11 @@ export function createWeatherCardController(ctx) {
   let _cursorCardCtx = null;
 
   function _rerenderCursorWeatherCard() {
-    const ctx = _cursorCardCtx;
-    if (!ctx || !ctx.mapManager.isCursorWeatherPopupOpen?.()) return;
-    const html = _buildCursorWeatherCardHtml(ctx.lat, ctx.lng, ctx.dateStr, ctx.hour, ctx.data, ctx.status);
+    const cardCtx = _cursorCardCtx;
+    if (!cardCtx || !ctx.mapManager.isCursorWeatherPopupOpen?.()) return;
+    const html = _buildCursorWeatherCardHtml(cardCtx.lat, cardCtx.lng, cardCtx.dateStr, cardCtx.hour, cardCtx.data, cardCtx.status);
     ctx.mapManager.openCursorWeatherPopup(html, (wrapper) => {
-      _bindCursorWeatherCardEvents(wrapper, ctx.lat, ctx.lng);
+      _bindCursorWeatherCardEvents(wrapper, cardCtx.lat, cardCtx.lng);
     });
   }
 

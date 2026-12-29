@@ -7,7 +7,9 @@ import { openTool } from './helpers/openTool.js';
 // master) and 全副航點 (also under 全航點).
 
 const IM_GATED = ['#show-intermediate-weather-icon', '#im-detail-weather',
-  '#im-detail-catchment', '#collective-intermediate-pts'];
+  '#im-detail-catchment', '#collective-intermediate-pts',
+  '#mirror-show-intermediate-weather-icon', '#mirror-im-detail-weather',
+  '#mirror-im-detail-catchment'];
 
 async function openWaypointSettings(page) {
   await page.goto('/');
@@ -18,7 +20,12 @@ async function openWaypointSettings(page) {
     await page.locator('#btn-toggle-panel').click();
     await expect(panel).toHaveClass(/open/);
   }
-  await page.locator('#waypoint-settings-toggle-header h3').click();
+  await page.locator('[data-side-tab="display"]').click();
+  await expect(page.locator('#side-tabpanel-display')).toBeVisible();
+  const body = page.locator('#waypoint-settings-body');
+  if (await body.evaluate((el) => el.classList.contains('collapsed'))) {
+    await page.locator('#waypoint-settings-toggle-header h3').click();
+  }
   await expect(page.locator('#collective-intermediate-pts')).toBeVisible();
 }
 
@@ -56,7 +63,7 @@ test('the 關 state survives a reload', async ({ page }) => {
 
   await page.reload();
   await page.locator('.leaflet-container').waitFor();
-  await page.locator('#waypoint-settings-toggle-header h3').click();
+  await page.locator('[data-side-tab="display"]').click();
   await expect(page.locator('#interval-mode-off')).toBeChecked();
   for (const sel of IM_GATED) await expect(page.locator(sel)).toBeDisabled();
 });

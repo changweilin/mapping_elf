@@ -1,0 +1,850 @@
+/* ======== Notifications ======== */
+
+.notifications {
+  position: fixed;
+  /* Docked below the toolbar at top-center so stacked toasts never cover the
+     bottom-left map action buttons, radial menu, or bottom panel. */
+  top: calc(var(--toolbar-height) + var(--safe-top) + 10px);
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100vw - 116px);
+  pointer-events: none;
+  transition: top var(--transition-fast);
+}
+
+body.route-weather-progress-busy .notifications {
+  top: calc(var(--toolbar-height) + var(--safe-top) + 112px);
+}
+
+.notification {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-glass);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: normal;
+  word-break: break-word;
+  max-width: 100%;
+  /* Informational only — showNotification() builds two <span>s and no handler,
+     so there is nothing here to click. With pointer-events:all it spent 3.5 s
+     eating every tap that landed on it: panel rows, the map, and a feature
+     panel's action row on landscape phones. */
+  pointer-events: none;
+  animation: notifyInTop 0.25s ease;
+}
+
+.notification.success {
+  border-left: 3px solid var(--success);
+}
+
+.notification.error {
+  border-left: 3px solid var(--danger);
+}
+
+.notification.info {
+  border-left: 3px solid var(--info);
+}
+
+.notification.warning {
+  border-left: 3px solid var(--warning);
+}
+
+.notification.leaving {
+  animation: notifyOutTop 0.25s ease forwards;
+}
+
+@keyframes notifyInTop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes notifyOutTop {
+  to {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
+
+/* ======== Responsive ======== */
+
+/* Tablet Portrait & Small Desktop (≤ 1024px) */
+@media (max-width: 1024px) {
+  :root {
+    --panel-width: 330px;
+  }
+}
+
+/* Mobile Devices (≤ 768px) */
+@media (max-width: 768px) {
+  :root {
+    --panel-width: 100%;
+    --toolbar-height: 54px;
+  }
+
+  #loading-screen .loading-content {
+    width: min(330px, calc(100vw - 28px));
+    padding: 28px 22px 24px;
+  }
+
+  #loading-screen .loading-icon {
+    width: 132px;
+    height: 132px;
+    margin-bottom: 16px;
+  }
+
+  #loading-screen .loading-icon img {
+    width: 98px;
+    height: 98px;
+  }
+
+  #loading-screen .loading-content h2 {
+    font-size: 26px;
+  }
+
+  /* The progress strip is shared by both phone orientations — see the combined
+     media query after this block. */
+
+  .toolbar {
+    padding: 0 10px;
+  }
+
+  .app-title {
+    font-size: 15px;
+  }
+
+  /* Mobile: explicit pill buttons so every layer is one tap away */
+  .layer-switcher {
+    padding: 2px;
+    gap: 2px;
+    max-width: calc(100vw - 140px);
+  }
+
+  .layer-switcher .layer-btn {
+    min-height: 32px;
+    padding: 5px 10px;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .layer-switcher .layer-btn--offline .layer-btn-label {
+    max-width: 72px;
+  }
+
+  .tool-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .language-switcher {
+    height: 38px;
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .language-switcher select {
+    width: 56px;
+    font-size: 11px;
+  }
+
+  /* 滿版覆蓋：不再從下方，改由右側滑入，滿螢幕高度 */
+  .side-panel {
+    top: calc(var(--toolbar-height) + var(--safe-top));
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-height: none;
+    border-left: none;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    transform: translateX(100%);
+  }
+
+  .side-panel.open {
+    transform: translateX(0);
+  }
+
+  .panel-width-btn {
+    display: none;
+  }
+
+  /* 滿版時放開航點列表高度限制 */
+  .waypoint-list {
+    max-height: none;
+    flex: 1;
+  }
+
+  /* Mobile map bottom to 0 to overlap */
+  .map-container {
+    bottom: 0;
+  }
+
+  /* 側邊欄展開時覆蓋浮動按鈕（side-panel z-index: 950） */
+  .map-action-btns {
+    z-index: var(--z-map-backdrop);
+    gap: 6px;
+  }
+
+  .map-action-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+  }
+
+  .map-action-btn svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .leaflet-control-zoom a {
+    width: 40px !important;
+    height: 40px !important;
+    line-height: 40px !important;
+  }
+
+  .route-summary-bar {
+    min-height: 36px;
+  }
+
+  .side-panel-header .icon-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+  .side-panel-header-actions .language-switcher {
+    height: 36px;
+  }
+
+  #route-toggle-header .section-actions {
+    gap: 3px;
+  }
+
+  #route-toggle-header .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .nav-mode-opt {
+    min-height: 38px;
+  }
+
+  .mode-option .mode-label {
+    min-height: 40px;
+  }
+
+  .waypoint-item .wp-action {
+    width: 32px;
+    height: 32px;
+  }
+
+  .wpm-cell {
+    height: 36px;
+  }
+
+  .measure-close-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .measure-mode-btn {
+    width: 36px;
+    height: 32px;
+  }
+
+  .radial-btn-label {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  #map,
+  #map .leaflet-container,
+  #map .leaflet-pane,
+  #map .leaflet-marker-icon,
+  #map .leaflet-marker-icon *,
+  #map .leaflet-interactive,
+  .waypoint-item,
+  .waypoint-item *,
+  .wt-col-head,
+  .wt-col-head *,
+  .wt-data-cell,
+  .wt-data-cell *,
+  .chartjs-render-monitor {
+    user-select: none;
+    -webkit-user-select: none;
+    -ms-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #map .weather-card,
+  #map .weather-card * {
+    user-select: none;
+    -webkit-user-select: none;
+    -ms-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  #map input,
+  #map textarea,
+  #map select,
+  .waypoint-item input,
+  .wt-data-cell input,
+  .wt-data-cell textarea,
+  .wt-data-cell select {
+    user-select: text;
+    -webkit-user-select: text;
+    -ms-user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  /* Adjust bottom-panel sizing for typical mobile displays */
+  .bp-chart-row .elevation-chart-container {
+    height: 100px;
+  }
+  .bottom-panel.bp-mode-elev .bp-chart-row .elevation-chart-container {
+    flex-basis: 100px;
+    min-height: 70px;
+  }
+
+  /* Weather header: tighten padding on mobile */
+  .bp-weather-header {
+    padding: 5px 10px;
+  }
+
+  .stats-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .stat-card {
+    padding: 10px;
+  }
+
+  .weather-cache-settings-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .weather-cache-note {
+    display: none;
+  }
+
+  .star-center-row .star-icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .shape-panel .measure-hint,
+  .star-panel .measure-hint {
+    display: none;
+  }
+
+  .shape-canvas {
+    max-width: 176px;
+    max-height: 176px;
+    margin: 0 auto;
+    display: block;
+  }
+
+  .catchment-feature-note {
+    display: none;
+  }
+}
+
+/* Mobile Landscape specifically */
+@media (max-height: 500px) and (orientation: landscape) {
+  :root {
+    --panel-width: 320px;
+    --toolbar-height: 46px;
+  }
+
+  /* The progress strip is shared by both phone orientations — see the combined
+     media query after this block. */
+
+  .side-panel {
+    top: calc(var(--toolbar-height) + var(--safe-top));
+    bottom: 0;
+    right: 0;
+    left: auto;
+    width: var(--panel-width);
+    transform: translateX(100%);
+    border-left: 1px solid var(--border);
+    border-top: none;
+  }
+
+  .side-panel.open {
+    transform: translateX(0);
+  }
+
+  /* Lower the default elevation chart even further */
+  .bp-chart-row .elevation-chart-container {
+    height: 80px;
+  }
+  .bottom-panel.bp-mode-elev .bp-chart-row .elevation-chart-container {
+    flex-basis: 80px;
+    min-height: 60px;
+  }
+
+  /* Bottom panel cannot exceed landscape viewport */
+  #bottom-panel {
+    max-height: 100vh;
+  }
+
+  .bottom-panel:not(.bp-collapsed) {
+    padding-left: 52px;
+    box-sizing: border-box;
+  }
+
+  .map-action-btns {
+    bottom: calc(var(--safe-bottom) + 10px);
+    gap: 6px;
+    max-height: calc(100dvh - var(--toolbar-height) - var(--safe-top) - 20px);
+    overflow-y: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .map-action-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+  }
+  .map-action-btn svg {
+    width: 20px;
+    height: 20px;
+  }
+  .map-action-btns::-webkit-scrollbar {
+    display: none;
+  }
+
+  .shape-canvas {
+    max-width: 132px;
+    max-height: 132px;
+  }
+
+  .weather-cache-note,
+  .catchment-feature-note,
+  .star-panel .measure-hint {
+    display: none;
+  }
+}
+
+/* ======== Phone progress strip ========
+   Both phone orientations get an edge-to-edge strip docked to the toolbar
+   instead of the desktop floating pill: inset between the Leaflet zoom stack
+   and the screen edge the pill had ~190px left for text, so the detail line was
+   always ellipsised away before it could be read. The strip takes that top band
+   outright and slides its two occupants clear of it — the Leaflet zoom stack on
+   the 2D map, and the fixed 檢視切換 pill inside the 3D viewer, which the
+   readout also paints over (overlay z:10020 vs viewer z:10000). Keyed on the
+   body.route-weather-progress-busy class main.js already toggles for every
+   task, so the shift lasts exactly as long as the readout. The query is a comma
+   list (OR) because a phone in landscape is wider than 768px. */
+@media (max-width: 480px), (max-height: 500px) and (orientation: landscape) {
+  #route-toggle-header,
+  #waypoint-settings-toggle-header {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  #route-toggle-header h3,
+  #waypoint-settings-toggle-header h3 {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  #route-toggle-header .chevron-icon,
+  #waypoint-settings-toggle-header .chevron-icon {
+    order: 2;
+    flex-shrink: 0;
+  }
+
+  #route-toggle-header .section-actions,
+  #waypoint-settings-toggle-header .section-actions {
+    order: 3;
+    flex: 0 0 100%;
+    margin-left: 0;
+    margin-right: 0;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .route-mode-selector .mode-label {
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 2px;
+    font-size: 11px;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 480px) {
+  .layer-switcher .layer-btn svg {
+    display: none;
+  }
+
+  .layer-switcher .layer-btn {
+    padding: 5px 9px;
+  }
+}
+
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) {
+  .app-busy-overlay {
+    top: calc(var(--toolbar-height) + env(safe-area-inset-top, 0px));
+    left: 0;
+    right: 0;
+  }
+
+  .app-busy-overlay .loading-content {
+    width: 100%;
+    gap: 1px 8px;
+    padding: 7px 12px 9px;
+    border-width: 0 0 1px;
+    border-radius: 0;
+  }
+
+  /* Scoped to the card: the hidden brand-reserve block holds a .loading-bar too,
+     and it must not be yanked to the bottom of the centred brand panel. */
+  .app-busy-overlay .loading-content .loading-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    height: 3px;
+    margin: 0;
+    border-radius: 0;
+  }
+
+  .app-busy-overlay .loading-content h2,
+  .app-busy-overlay .loading-progress-text {
+    font-size: 11px;
+  }
+
+  .app-busy-overlay .loading-content p {
+    font-size: 10px;
+  }
+
+  body.route-weather-progress-busy #map .leaflet-top {
+    margin-top: 46px;
+  }
+
+  .notifications {
+    max-width: calc(100vw - 108px);
+  }
+
+  body.route-weather-progress-busy .notifications {
+    top: calc(var(--toolbar-height) + var(--safe-top) + 64px);
+  }
+
+  body.route-weather-progress-busy .map-offline-badge {
+    top: calc(var(--toolbar-height) + env(safe-area-inset-top, 0px) + 56px);
+  }
+
+  body.route-weather-progress-busy .side-panel {
+    top: calc(var(--toolbar-height) + var(--safe-top) + 46px);
+  }
+}
+
+/* ======== Leaflet Popup Custom ======== */
+.leaflet-popup-content-wrapper {
+  background: var(--bg-glass) !important;
+  backdrop-filter: blur(16px) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-lg) !important;
+  color: var(--text-primary) !important;
+  font-family: 'Inter', 'Noto Sans TC', sans-serif !important;
+}
+
+.leaflet-popup-tip {
+  background: var(--bg-glass) !important;
+  border: 1px solid var(--border) !important;
+}
+
+.leaflet-popup-content {
+  margin: 10px 14px !important;
+  font-size: 13px !important;
+}
+
+/* ======== Route Alternatives ======== */
+
+.alternatives-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.alternatives-list {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.alt-card {
+  position: relative;
+  padding: 6px 12px;
+  border-radius: var(--radius-xl);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  animation: fadeSlideIn 0.3s ease;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+}
+
+.alt-card::before {
+  display: none;
+}
+
+.alt-card[data-color="0"]::before {
+  background: #6ee7b7;
+}
+
+.alt-card[data-color="1"]::before {
+  background: #60a5fa;
+}
+
+.alt-card[data-color="2"]::before {
+  background: #f59e0b;
+}
+
+.alt-card[data-color="3"]::before {
+  background: #f87171;
+}
+
+.alt-card:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border-hover);
+  transform: translateX(2px);
+}
+
+.alt-card.selected {
+  background: var(--accent-gradient-subtle);
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 12px rgba(110, 231, 183, 0.15);
+}
+
+.alt-card.selected::after {
+  content: '';
+  display: none;
+}
+
+.alt-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.alt-color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.alt-card[data-color="0"] .alt-color-dot {
+  background: #6ee7b7;
+  color: #6ee7b7;
+}
+
+.alt-card[data-color="1"] .alt-color-dot {
+  background: #60a5fa;
+  color: #60a5fa;
+}
+
+.alt-card[data-color="2"] .alt-color-dot {
+  background: #f59e0b;
+  color: #f59e0b;
+}
+
+.alt-card[data-color="3"] .alt-color-dot {
+  background: #f87171;
+  color: #f87171;
+}
+
+.alt-card-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.alt-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(110, 231, 183, 0.15);
+  color: var(--accent-primary);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.alt-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+}
+
+.alt-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.alt-stat-label {
+  font-size: 9px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.alt-stat-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Route tooltip on map */
+.route-tooltip {
+  background: var(--bg-glass) !important;
+  backdrop-filter: blur(12px) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-sm) !important;
+  color: var(--text-primary) !important;
+  font-family: 'Inter', 'Noto Sans TC', sans-serif !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  padding: 4px 10px !important;
+  box-shadow: var(--shadow-md) !important;
+}
+
+.route-tooltip::before {
+  border-top-color: var(--bg-glass) !important;
+}
+
+/* ======== Map Cursor ======== */
+.leaflet-container {
+  cursor: crosshair !important;
+}
+
+.leaflet-dragging .leaflet-container {
+  cursor: grabbing !important;
+}
+
+/* Weather Segments */
+.weather-segment-card {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+  animation: fadeSlideIn 0.3s ease;
+}
+
+.ws-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.ws-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.ws-dist {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.ws-controls {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.ws-controls input[type="date"] {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.ws-controls .btn-primary {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.ws-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+}
+
+.ws-result.empty {
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.ws-icon {
+  font-size: 24px;
+}
+
+.ws-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-temp {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ws-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+}

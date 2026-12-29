@@ -1,0 +1,1121 @@
+/* ======================================
+   3D Terrain Viewer
+   ====================================== */
+.terrain-viewer-overlay {
+  position: fixed;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  z-index: var(--z-fullscreen);
+  background: #0f1117;
+  display: flex;
+  flex-direction: column;
+}
+.terrain-viewer-overlay.hidden {
+  display: none;
+}
+
+.terrain-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+  padding: 0 16px;
+  background: rgba(15, 17, 23, 0.95);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: var(--z-layer);
+}
+.terrain-viewer-toolbar .tv-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.terrain-viewer-toolbar .tv-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.terrain-viewer-toolbar .tv-back-btn:hover {
+  background: rgba(0, 255, 127, 0.12);
+  border-color: var(--accent-primary, #00ff7f);
+  color: var(--text-primary);
+}
+.terrain-viewer-toolbar .tv-back-btn:active {
+  transform: scale(0.97);
+}
+html.light-theme .terrain-viewer-toolbar .tv-back-btn {
+  background: rgba(15, 23, 42, 0.05);
+}
+html.light-theme .terrain-viewer-toolbar .tv-back-btn:hover {
+  background: rgba(16, 185, 129, 0.12);
+}
+/* Brand block matches the homepage toolbar (owl logo + gradient wordmark). */
+.terrain-viewer-toolbar .tv-title .app-logo { gap: 8px; }
+.terrain-viewer-toolbar .tv-title-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+.terrain-viewer-toolbar .tv-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.terrain-viewer-toolbar .tv-language-switcher {
+  height: 32px;
+  padding: 0 8px;
+}
+.terrain-viewer-toolbar .tv-language-switcher select {
+  width: 62px;
+}
+.terrain-viewer-toolbar .tv-theme-btn {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.terrain-viewer-toolbar .tv-theme-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+.terrain-viewer-toolbar .tv-redraw-btn {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.terrain-viewer-toolbar .tv-redraw-btn:hover:not(:disabled) {
+  background: rgba(0, 255, 127, 0.12);
+  border-color: var(--accent-primary, #00ff7f);
+  color: var(--text-primary);
+}
+.terrain-viewer-toolbar .tv-redraw-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.terrain-viewer-toolbar .tv-redraw-btn.tv-redraw-spin svg {
+  animation: tv-redraw-spin 0.8s linear infinite;
+}
+@keyframes tv-redraw-spin {
+  to { transform: rotate(360deg); }
+}
+.terrain-viewer-canvas-wrap {
+  flex: 1;
+  position: relative;
+  /* Establish its own stacking context so its absolutely-positioned children
+     (tv-loading-overlay z:30, tv-marker-detail z:14, tv-info-panel/tv-live-hud
+     z:12) can never outrank .terrain-viewer-toolbar / .terrain-player-bar
+     (z:10 flex items, siblings of this element). Without this, those bars —
+     and the tv-export-menu / tp-playlist-menu dropdowns nested inside them at
+     z:40 — would get painted first and then covered whenever the loading
+     overlay (or any canvas-wrap child) is showing, e.g. mid route-switch. */
+  z-index: var(--z-base);
+  overflow: hidden;
+}
+
+/* Track + waypoint info panel */
+.tv-info-panel {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 230px;
+  max-width: calc(100% - 24px);
+  background: rgba(12, 14, 20, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  color: var(--text-primary);
+  z-index: var(--z-viewer-hud);
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+}
+/* Shared collapsible header for the route-info and live-HUD panels. Always
+   visible so a collapsed panel can still be re-expanded (the old absolute
+   toggle was clipped by the panel's overflow when the body was hidden). */
+.tv-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.tv-panel-header:hover { color: var(--text-primary); }
+.tv-panel-header-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-panel-icon { flex-shrink: 0; opacity: 0.85; }
+.tv-panel-chevron { flex-shrink: 0; transition: transform var(--transition-fast); }
+.tv-info-panel.collapsed .tv-info-body,
+.tv-live-hud.collapsed .tv-hud-body {
+  display: none;
+}
+/* Collapsed panels shrink to just the leading icon (title + chevron hidden)
+   instead of keeping the full-width header bar — saves canvas space, most
+   noticeably on phones where these panels otherwise eat a big chunk of a
+   small viewport. */
+.tv-info-panel.collapsed,
+.tv-live-hud.collapsed {
+  width: auto;
+}
+.tv-info-panel.collapsed .tv-panel-header,
+.tv-live-hud.collapsed .tv-panel-header {
+  padding: 9px 10px;
+  gap: 0;
+}
+.tv-info-panel.collapsed .tv-panel-header-title,
+.tv-live-hud.collapsed .tv-panel-header-title,
+.tv-info-panel.collapsed .tv-panel-chevron,
+.tv-live-hud.collapsed .tv-panel-chevron {
+  display: none;
+}
+.tv-info-body {
+  padding: 0 14px 12px;
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+}
+.tv-info-section + .tv-info-section { margin-top: 14px; }
+.tv-info-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+.tv-wp-count {
+  color: var(--text-muted);
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.tv-stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+}
+.tv-stat-grid .tv-stat-item { display: flex; flex-direction: column; gap: 2px; }
+.tv-stat-grid .tv-stat-label { font-size: 10px; color: var(--text-muted); }
+.tv-stat-grid .tv-stat-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.tv-stat-grid .tv-stat-value .tv-stat-unit { font-size: 10px; font-weight: 400; color: var(--text-muted); margin-left: 2px; }
+.tv-wp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tv-wp-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.tv-wp-list .tv-wp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+.tv-wp-list .tv-wp-name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+.tv-wp-list .tv-wp-elev {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.tv-wp-list li.tv-wp-clickable { cursor: pointer; border-radius: 6px; padding: 2px 4px; margin: -2px -4px; }
+.tv-wp-list li.tv-wp-clickable:hover { background: rgba(255,255,255,0.08); }
+
+/* Marker detail popup (opened by clicking a 3D billboard / waypoint) */
+.tv-marker-detail {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 260px;
+  max-width: calc(100% - 24px);
+  padding: 12px 14px 14px;
+  background: rgba(12, 14, 20, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 12px;
+  color: var(--text-primary);
+  z-index: var(--z-viewer-controls);
+  box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+}
+.tv-marker-detail.hidden { display: none; }
+.tv-marker-detail-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: rgba(255,255,255,0.08);
+  color: var(--text-secondary);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.tv-marker-detail-close:hover { background: rgba(255,255,255,0.16); color: var(--text-primary); }
+.tv-marker-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  padding-right: 26px;
+}
+.tv-marker-detail-dot {
+  width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+  box-shadow: 0 0 8px currentColor;
+}
+.tv-marker-detail-rows { display: flex; flex-direction: column; gap: 5px; }
+.tv-marker-detail-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  font-size: 12px;
+}
+.tv-marker-detail-row .tv-md-label { color: var(--text-muted); }
+.tv-marker-detail-row .tv-md-value { color: var(--text-primary); font-variant-numeric: tabular-nums; text-align: right; }
+
+/* ===== Relive close-up waypoint card (TCG-style draw reveal) =====
+   Full-overlay, pointer-events:none so the 3D canvas stays interactive beneath
+   it. Sits inside #terrain-canvas-wrap (z-index:1) so it stays trapped below the
+   toolbar dropdowns, per the viewer's stacking contract. */
+.tv-wp-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  perspective: 1200px;
+  z-index: var(--z-viewer-card);
+}
+.tv-wp-card.hidden { display: none; }
+
+.tv-wp-card-inner {
+  position: relative;
+  width: 300px;
+  max-width: calc(100% - 40px);
+  padding: 14px 16px 16px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(20, 22, 32, 0.96), rgba(10, 11, 18, 0.98));
+  border: 1.5px solid var(--wp-card-color, #44aaff);
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.6),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    0 0 28px -6px var(--wp-card-color, #44aaff);
+  color: var(--text-primary);
+  overflow: hidden;
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+}
+
+/* Holographic sheen keyed to the waypoint colour. */
+.tv-wp-card-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(120% 80% at 50% -12%,
+    color-mix(in srgb, var(--wp-card-color, #44aaff) 34%, transparent), transparent 62%);
+  mix-blend-mode: screen;
+  opacity: 0.75;
+}
+
+/* One-shot light sweep on deal. */
+.tv-wp-card-shine {
+  position: absolute;
+  top: 0;
+  left: -60%;
+  width: 55%;
+  height: 100%;
+  background: linear-gradient(105deg, transparent 0%, rgba(255, 255, 255, 0.3) 45%,
+    rgba(255, 255, 255, 0.55) 50%, transparent 80%);
+  transform: skewX(-18deg);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tv-wp-card-body { position: relative; z-index: var(--z-base); }
+
+.tv-wp-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.tv-wp-card-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: #0b0d12;
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+.tv-wp-card-name {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-wp-card-hero {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 2px 0 12px;
+}
+.tv-wp-card-emoji {
+  font-size: 44px;
+  line-height: 1;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5));
+}
+.tv-wp-card-hero-temp {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-wp-card-cats { display: flex; flex-direction: column; gap: 9px; }
+/* Rows are laid out two-per-line (2-column grid) so the taller card — now with
+   累積爬升/下降 + 雨量/降雨機率/濕度/風速 — stays compact. The section title spans
+   both columns. Falls back to a single column on very narrow cards (see below). */
+.tv-wp-cat {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+  padding: 7px 9px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: baseline;
+}
+.tv-wp-cat-title {
+  grid-column: 1 / -1;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--wp-card-color, #9ca3af);
+  letter-spacing: 0.06em;
+  margin-bottom: 4px;
+}
+.tv-wp-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  padding: 1px 0;
+  min-width: 0;
+}
+/* Very narrow viewports: the card shrinks (max-width), so drop back to 1 column. */
+@media (max-width: 360px) {
+  .tv-wp-cat { grid-template-columns: 1fr; }
+}
+.tv-wp-row-label { color: var(--text-secondary); }
+.tv-wp-row-value {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.tv-wp-card.dealing .tv-wp-card-inner {
+  animation: tvWpDraw 620ms cubic-bezier(0.18, 0.9, 0.28, 1.2) 1 both;
+}
+.tv-wp-card.dealing .tv-wp-card-shine {
+  animation: tvWpShine 900ms ease-out 260ms 1;
+}
+.tv-wp-card.leaving .tv-wp-card-inner {
+  animation: tvWpLeave 380ms ease-in 1 both;
+}
+
+@keyframes tvWpDraw {
+  0%   { opacity: 0; transform: translateY(46%) rotateX(35deg) rotateZ(-10deg) scale(0.55); }
+  55%  { opacity: 1; transform: translateY(-6%) rotateX(-6deg) rotateZ(3deg) scale(1.06); }
+  75%  { transform: translateY(0) rotateX(2deg) rotateZ(-1deg) scale(0.98); }
+  100% { opacity: 1; transform: translateY(0) rotateX(0) rotateZ(0) scale(1); }
+}
+@keyframes tvWpShine {
+  0%   { left: -60%; opacity: 0; }
+  30%  { opacity: 1; }
+  100% { left: 120%; opacity: 0; }
+}
+@keyframes tvWpLeave {
+  0%   { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(-10%) scale(0.9); }
+}
+
+@media (max-width: 768px) {
+  .tv-wp-card-inner { width: 220px; padding: 12px 13px 13px; }
+  .tv-wp-card-emoji { font-size: 38px; }
+  .tv-wp-card-hero-temp { font-size: 22px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-wp-card.dealing .tv-wp-card-inner { animation: tvWpFade 200ms ease-out both; }
+  .tv-wp-card.dealing .tv-wp-card-shine { animation: none; }
+  .tv-wp-card.leaving .tv-wp-card-inner { animation: tvWpFade 200ms ease-in reverse both; }
+}
+@keyframes tvWpFade { from { opacity: 0; } to { opacity: 1; } }
+
+/* Layer toggle controls */
+.tv-layer-controls {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: var(--z-viewer-hud);
+}
+.tv-layer-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  /* Near-opaque so the controls stay legible over a bright daytime sky, where
+     the previous translucent dark chip blended into the light background. */
+  background: rgba(10, 12, 18, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  color: #e7ebf2;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+.tv-layer-btn svg { opacity: 0.85; }
+.tv-layer-btn:hover { color: #fff; border-color: rgba(255, 255, 255, 0.4); }
+.tv-layer-btn.active {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  background: rgba(0, 40, 22, 0.92);
+}
+.tv-layer-btn.active svg { opacity: 1; }
+.tv-layer-btn:disabled { opacity: 0.4; cursor: default; }
+.tv-layer-btn:disabled:hover { color: #e7ebf2; border-color: rgba(255, 255, 255, 0.22); }
+/* Contour "none" state reads as off without losing legibility. */
+.tv-layer-btn.tv-contour-off {
+  color: #c2c8d2;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(10, 12, 18, 0.92);
+}
+.tv-layer-btn.tv-contour-off svg { opacity: 0.5; }
+/* 天氣 button's "off" state (hints + animation both off) — same muted treatment
+   as tv-contour-off. The middle "noAnim" state stays .active (hints visible). */
+.tv-layer-btn.tv-weather-off {
+  color: #c2c8d2;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(10, 12, 18, 0.92);
+}
+.tv-layer-btn.tv-weather-off svg { opacity: 0.5; }
+
+/* 3D-print export button + dropdown menu (STL / 3MF). */
+.tv-export-wrap { position: relative; display: inline-flex; }
+.tv-export-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  /* Keep above canvas-wrap overlays (and within the toolbar stacking context). */
+  z-index: var(--z-drawer);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+  padding: 6px;
+  background: rgba(12, 14, 20, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
+}
+.tv-export-menu.hidden { display: none; }
+.tv-export-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 8px 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: #e7ebf2;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+.tv-export-opt:hover { background: rgba(255, 255, 255, 0.1); }
+.tv-export-opt strong { font-size: 13px; font-weight: 700; }
+.tv-export-opt span { font-size: 11px; opacity: 0.72; }
+.tv-export-opt:disabled { opacity: 0.45; cursor: default; }
+.tv-export-opt:disabled:hover { background: transparent; }
+html.light-theme .tv-export-menu { background: rgba(255, 255, 255, 0.98); }
+html.light-theme .tv-export-opt { color: #1a2230; }
+html.light-theme .tv-export-opt:hover { background: rgba(0, 0, 0, 0.06); }
+
+html.light-theme .tv-info-panel,
+html.light-theme .tv-live-hud {
+  background: rgba(255,255,255,0.9);
+}
+
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
+  .tv-info-panel {
+    top: 8px;
+    left: 8px;
+    width: 180px;
+  }
+  .tv-layer-controls {
+    top: 8px;
+    right: 8px;
+    gap: 4px;
+    max-height: calc(100% - 16px);
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .tv-layer-controls::-webkit-scrollbar {
+    display: none;
+  }
+  .tv-layer-btn span { display: none; }
+  .tv-layer-btn { padding: 6px; }
+  /* Hide brand wordmark and subtitle on phones so the back button and actions fit. */
+  .terrain-viewer-toolbar { padding: 0 10px; }
+  .terrain-viewer-toolbar .tv-title .app-logo { display: none; }
+  .terrain-viewer-toolbar .tv-title-sub { display: none; }
+  .terrain-viewer-toolbar .tv-back-btn { padding: 0 9px 0 7px; font-size: 12px; gap: 4px; }
+  .terrain-viewer-toolbar .tv-redraw-btn span { display: none; }
+  .terrain-viewer-toolbar .tv-redraw-btn { padding: 0 9px; }
+  .terrain-viewer-toolbar .tv-toolbar-actions { gap: 6px; }
+  .terrain-viewer-toolbar .tv-language-switcher { padding: 0 6px; }
+  .terrain-viewer-toolbar .tv-language-switcher select { width: 48px; }
+}
+
+/* Position-driven live readout (HUD) */
+.tv-live-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: 248px;
+  max-width: calc(100% - 24px);
+  background: rgba(12, 14, 20, 0.9);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  color: var(--text-primary);
+  z-index: var(--z-viewer-hud);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  pointer-events: none;
+  overflow: hidden;
+}
+.tv-hud-body {
+  padding: 0 12px 10px;
+}
+.tv-hud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tv-hud-time {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+}
+.tv-hud-clock {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.tv-hud-date {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.tv-hud-weather {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.tv-hud-wx-icon { font-size: 20px; line-height: 1; }
+.tv-hud-wx-temp { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.tv-hud-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+.tv-hud-stat { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.tv-hud-stat-label { font-size: 10px; color: var(--text-muted); }
+.tv-hud-stat-value {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.tv-hud-stat-value .tv-hud-unit { font-size: 10px; font-weight: 400; color: var(--text-muted); margin-left: 1px; }
+.tv-hud-fatigue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.tv-hud-fatigue-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255,255,255,0.12);
+  overflow: hidden;
+}
+.tv-hud-fatigue-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #4ade80, #facc15 55%, #f87171);
+  transition: width 0.2s ease;
+}
+.tv-hud-fatigue-pct {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: right;
+}
+html.light-theme .tv-live-hud { background: rgba(255,255,255,0.85); }
+html.light-theme .tv-hud-fatigue-bar { background: rgba(0,0,0,0.1); }
+
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
+  .tv-live-hud { width: 200px; left: 8px; bottom: 8px; }
+  .tv-hud-body { padding: 0 10px 8px; }
+  .tv-hud-clock { font-size: 17px; }
+}
+
+/* Loading overlay + abort */
+.tv-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-viewer-bar);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 12, 18, 0.72);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.tv-loading-overlay.hidden { display: none; }
+/* Card visuals come from the shared .progress-card component (see the unified
+   progress card section near .loading-bar). Only tv-specific bits live here. */
+.tv-loading-fill {
+  animation: none;
+  transition: width 0.25s ease;
+}
+.tv-loading-abort {
+  margin-top: 4px;
+  padding: 8px 22px;
+  border: 1px solid rgba(255, 90, 110, 0.5);
+  background: rgba(255, 68, 102, 0.12);
+  color: #ff7088;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.tv-loading-abort:hover {
+  background: rgba(255, 68, 102, 0.22);
+  color: #ff8a9c;
+}
+.tv-loading-toggle {
+  margin-top: 4px;
+}
+
+/* Non-blocking phase (background 圖資/map-features download): the SAME loading
+   overlay + bar continues counting up (see handleTerrainLoadState/state.blocking
+   in main.js) but shrinks from the full-screen card into a small corner pill and
+   stops blocking interaction — the terrain model stays interactive underneath. */
+.tv-loading-overlay.tv-loading-bg {
+  align-items: flex-end;
+  /* The inset is 0 off-device; on a phone it clears the home indicator. */
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  pointer-events: none;
+}
+.tv-loading-overlay.tv-loading-bg .tv-loading-card {
+  flex-direction: row;
+  width: auto;
+  padding: 7px 14px;
+  gap: 8px;
+  border-radius: 999px;
+  background: rgba(20, 23, 31, 0.88);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+}
+.tv-loading-overlay.tv-loading-bg .tv-loading-spinner,
+.tv-loading-overlay.tv-loading-bg .tv-loading-title,
+.tv-loading-overlay.tv-loading-bg .tv-loading-abort,
+.tv-loading-overlay.tv-loading-bg .tv-loading-toggle {
+  display: none;
+}
+.tv-loading-overlay.tv-loading-bg .tv-loading-detail {
+  font-size: 12px;
+  min-height: 0;
+  white-space: nowrap;
+}
+.tv-loading-overlay.tv-loading-bg .loading-bar {
+  width: 90px;
+  height: 5px;
+}
+.tv-loading-overlay.tv-loading-bg .tv-loading-percent {
+  font-size: 11px;
+}
+html.light-theme .tv-loading-overlay.tv-loading-bg .tv-loading-card { background: rgba(255,255,255,0.94); }
+
+/* Locked state while terrain is computing */
+.terrain-viewer-overlay.tv-busy .terrain-player-bar,
+.terrain-viewer-overlay.tv-busy .tv-layer-controls,
+.terrain-viewer-overlay.tv-busy .tv-info-panel,
+.terrain-viewer-overlay.tv-busy .tv-live-hud,
+.terrain-viewer-overlay.tv-busy .tv-redraw-btn {
+  pointer-events: none;
+  opacity: 0.45;
+  filter: grayscale(0.3);
+}
+
+html.light-theme .tv-loading-overlay { background: rgba(240, 244, 250, 0.72); }
+
+/* Player Controls Bar */
+.terrain-player-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: rgba(15, 17, 23, 0.95);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: var(--z-layer);
+  /* NOT overflow-x:auto — the speed/playlist popovers open *above* this bar
+     (bottom: 100%+), and any non-visible overflow here (even just on the X
+     axis; the two axes can't be split) would clip them against the canvas
+     underneath instead of just scrolling the row. Mobile fit instead comes
+     from shrinking the controls themselves (media query below). */
+}
+.terrain-player-bar .tp-btn {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  flex-shrink: 0;
+}
+.terrain-player-bar .tp-btn:hover {
+  background: rgba(255,255,255,0.08);
+  color: var(--text-primary);
+  border-color: var(--border-hover);
+}
+.terrain-player-bar .tp-btn.active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #000;
+}
+.terrain-player-bar .tp-btn.active:hover {
+  background: #00d16b;
+}
+/* Relive-style hero play button — the one control that should read instantly. */
+.terrain-player-bar #tp-play {
+  width: 46px;
+  height: 46px;
+  background: var(--accent-gradient);
+  border: none;
+  color: var(--bg-primary);
+  box-shadow: 0 4px 14px rgba(0, 209, 107, 0.35);
+}
+.terrain-player-bar #tp-play:hover {
+  color: var(--bg-primary);
+  filter: brightness(1.08);
+  transform: scale(1.05);
+}
+/* Speed control: a single toggle button (current rate) that expands a small
+   menu of preset rates. The toggle itself also responds to mouse-wheel while
+   hovered and vertical touch-drag, so the menu is one of three ways to change
+   speed, not the only one. */
+.tp-speed-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.terrain-player-bar .tp-speed-toggle,
+.terrain-player-bar .tp-speed-opt {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  transition: all var(--transition-fast);
+  font-family: inherit;
+}
+.terrain-player-bar .tp-speed-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  touch-action: none;
+}
+.terrain-player-bar .tp-speed-toggle:hover,
+.terrain-player-bar .tp-speed-toggle[aria-expanded="true"] {
+  background: rgba(255,255,255,0.06);
+  color: var(--text-primary);
+}
+.terrain-player-bar .tp-speed-opt:hover {
+  background: rgba(255,255,255,0.06);
+  color: var(--text-primary);
+}
+.terrain-player-bar .tp-speed-opt.active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #000;
+}
+.tp-speed-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: var(--z-table-sticky);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 88px;
+  padding: 6px;
+  background: rgba(12, 14, 20, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
+}
+.tp-speed-menu.hidden { display: none; }
+.tp-speed-menu .tp-speed-opt { text-align: center; width: 100%; }
+html.light-theme .tp-speed-menu { background: rgba(255, 255, 255, 0.98); }
+html.light-theme .terrain-player-bar .tp-speed-opt { color: #1a2230; }
+
+/* Playlist: switch the 3D scene between the current route and a saved
+   favourite without leaving the viewer. */
+.tp-playlist-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.tp-playlist-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: var(--z-table-sticky);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 200px;
+  max-width: min(280px, calc(100vw - 24px));
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 6px;
+  background: rgba(12, 14, 20, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
+}
+.tp-playlist-menu.hidden { display: none; }
+.tp-playlist-title {
+  padding: 4px 8px 6px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+.tp-playlist-opt {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: #e7ebf2;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background var(--transition-fast);
+}
+.tp-playlist-opt:hover { background: rgba(255, 255, 255, 0.1); }
+.tp-playlist-opt.active {
+  background: rgba(0, 255, 127, 0.14);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+.tp-playlist-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.12);
+}
+.tp-playlist-empty {
+  padding: 8px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+html.light-theme .tp-playlist-menu { background: rgba(255, 255, 255, 0.98); }
+html.light-theme .tp-playlist-opt { color: #1a2230; }
+html.light-theme .tp-playlist-opt:hover { background: rgba(0, 0, 0, 0.06); }
+
+.terrain-player-bar .tp-slider {
+  flex: 1;
+  min-width: 60px;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  outline: none;
+  cursor: pointer;
+}
+.terrain-player-bar .tp-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  cursor: pointer;
+  border: 2px solid var(--bg-primary);
+  box-shadow: 0 0 8px rgba(0,255,127,0.3);
+}
+.terrain-player-bar .tp-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  cursor: pointer;
+  border: 2px solid var(--bg-primary);
+}
+.terrain-player-bar .tp-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.terrain-player-bar .tp-time {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 50px;
+}
+
+html.light-theme .terrain-viewer-overlay {
+  background: #f8fafc;
+}
+html.light-theme .terrain-viewer-toolbar {
+  background: rgba(255,255,255,0.95);
+}
+html.light-theme .terrain-player-bar {
+  background: rgba(255,255,255,0.95);
+}
+html.light-theme .terrain-player-bar .tp-slider::-webkit-slider-thumb {
+  border-color: #fff;
+}
+
+/* The player bar used to hold 5 always-visible speed buttons + slider + two
+   labels, whose combined min-content width overflowed a phone-width viewport
+   with no way to reach the clipped right-hand controls. Collapsing speed into
+   one toggle (above) already frees most of that space; tighten the remaining
+   paddings/gaps/min-widths too so everything fits at once. */
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
+  .terrain-player-bar { gap: 6px; padding: 8px 10px; }
+  .terrain-player-bar .tp-btn { width: 32px; height: 32px; }
+  .terrain-player-bar #tp-play { width: 40px; height: 40px; }
+  .terrain-player-bar .tp-speed-toggle { padding: 4px 7px; font-size: 10px; }
+  .terrain-player-bar .tp-slider { min-width: 40px; }
+  .terrain-player-bar .tp-label { min-width: 30px; font-size: 10px; }
+  .terrain-player-bar .tp-time { min-width: 40px; font-size: 10px; }
+}
+
+/* Open 3D viewer button */
+/* 3D terrain button lives in the route-planning section header (an .icon-btn).
+   Tint it with the accent so it stands out among the route tools. */
+#btn-open-3d-viewer:not(:disabled) { color: var(--accent-primary); }

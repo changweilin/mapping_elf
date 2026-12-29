@@ -1,5 +1,5 @@
 import { openTool } from './helpers/openTool.js';
-import { expect, test } from '@playwright/test';
+import { expect, test, stubExternalDefaults } from './helpers/fixtures.mjs';
 
 // 量測工具 / 繪圖板 暫存: panel state, settings and the user's own data (clicked
 // points, drawn strokes) must survive a page reload.
@@ -66,8 +66,14 @@ test('drawing board keeps its sketch and settings across a reload', async ({ pag
 });
 
 test('segment measurement replays once the restored route lands', async ({ page }) => {
-  // Straight-line fallback route + stubbed elevation, as in map-measure-tools.spec.js.
+  // Straight-line fallback route + stubbed elevation, weather & tiles, as in map-measure-tools.spec.js.
+  await stubExternalDefaults(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('mappingElf_mapView', JSON.stringify({ lat: 24.2133, lng: 121.3472, zoom: 14 }));
+  });
   await page.route(/brouter\.de\/brouter/, (r) => r.fulfill({ status: 500, body: 'down' }));
+  await page.route(/api\.open-meteo\.com\/v1\/forecast/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ hourly: { time: [] } }) }));
+  await page.route(/archive-api\.open-meteo\.com\/v1\/archive/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ hourly: { time: [] } }) }));
   await page.route(/api\.open-meteo\.com\/v1\/elevation/, (route) => {
     const url = new URL(route.request().url());
     const n = (url.searchParams.get('latitude') || '').split(',').length;
@@ -76,9 +82,9 @@ test('segment measurement replays once the restored route lands', async ({ page 
 
   await openApp(page);
   const box = await page.locator('#map').boundingBox();
-  await page.mouse.click(box.x + 400, box.y + 220);
+  await page.mouse.click(box.x + 120, box.y + 180);
   await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(1);
-  await page.mouse.click(box.x + 660, box.y + 380);
+  await page.mouse.click(box.x + 760, box.y + 420);
   await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(2);
   await page.locator('#map .leaflet-overlay-pane path').first().waitFor({ timeout: 20_000 });
   await page.locator('#route-weather-busy-overlay').waitFor({ state: 'hidden', timeout: 60_000 }).catch(() => { });
@@ -87,22 +93,16 @@ test('segment measurement replays once the restored route lands', async ({ page 
 
   await openTool(page, '#btn-measure-tool');
   await expect(page.locator('#measure-panel')).toBeVisible();
-  const [a, b] = await page.evaluate(() => {
-    const path = document.querySelector('#map .leaflet-overlay-pane path');
-    const len = path.getTotalLength();
-    const m = path.getScreenCTM();
-    const at = (l) => { const p = path.getPointAtLength(l); return { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f }; };
-    const clear = [];
-    for (let t = 0.15; t <= 0.85; t += 0.02) {
-      const pt = at(len * t);
-      const el = document.elementFromPoint(Math.round(pt.x), Math.round(pt.y));
-      if (el && el.tagName.toLowerCase() === 'path') clear.push(pt);
-    }
-    return [clear[0], clear[clear.length - 1]];
-  });
+  const panel = await page.locator('#measure-panel').boundingBox();
+  // Segment mode snaps any map click to the track, so click two clear points
+  // to the left of the centered #measure-panel (away from the right-side drawer).
+  const baseX = Math.max(box.x + 80, panel.x - 100);
+  const a = { x: baseX, y: box.y + 180 };
+  const b = { x: baseX, y: box.y + 340 };
   await page.mouse.click(a.x, a.y);
+  await expect(page.locator('#measure-readout .mr-row')).toHaveCount(1);
   await page.mouse.click(b.x, b.y);
-  await expect(page.locator('#measure-readout')).not.toBeEmpty();
+  await expect(page.locator('#measure-readout .mr-row').nth(1)).toBeVisible();
 
   await reloadApp(page);
 
@@ -120,9 +120,12 @@ test('measure tool keeps mode and clicked points across a reload', async ({ page
   await page.locator('.measure-mode-btn[data-measure-mode="area"]').click();
 
   const map = await page.locator('#map').boundingBox();
-  const cx = map.x + map.width / 2, cy = map.y + map.height / 2;
-  for (const [dx, dy] of [[-200, -100], [-100, -100], [-150, 100]]) {
-    await page.mouse.click(cx + dx, cy + dy);
+  const panel = await page.locator('#measure-panel').boundingBox();
+  // Click in open map area to the left of the centered measure panel.
+  const baseX = Math.max(map.x + 60, panel.x - 160);
+  const baseY = map.y + map.height / 2 - 80;
+  for (const [dx, dy] of [[0, 0], [80, 0], [40, 140]]) {
+    await page.mouse.click(baseX + dx, baseY + dy);
   }
   await expect(page.locator('#measure-readout .mr-row')).toHaveCount(3);
 

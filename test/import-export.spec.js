@@ -22,7 +22,7 @@ async function openApp(page) {
   await page.addInitScript(() => localStorage.clear());
   await page.goto('/');
   await expect(page.locator('#map')).toBeVisible();
-  await expect(page.locator('#file-management-toggle-header')).toBeVisible();
+  await expect(page.locator('#side-panel-tabs')).toBeVisible();
   await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
 
   return consoleErrors;
@@ -52,6 +52,7 @@ async function mockMapTiles(page) {
 }
 
 async function expectImportedRoute(page) {
+  await clickStable(page, '[data-side-tab="plan"]');
   const waypointItems = page.locator('#waypoint-list .waypoint-item');
   await expect(waypointItems.first()).toBeVisible();
   expect(await waypointItems.count()).toBeGreaterThan(0);
@@ -66,12 +67,19 @@ async function clickStable(page, selector) {
   await locator.evaluate((el) => el.click());
 }
 
-async function openRouteLibrary(page) {
-  const body = page.locator('#file-management-body');
+async function openRouteLibrary(page, section = 'saved') {
+  const panel = page.locator('#side-panel');
+  if (!(await panel.evaluate((el) => el.classList.contains('open')))) {
+    await page.locator('#btn-toggle-panel').click();
+    await expect(panel).toHaveClass(/open/);
+  }
+  await clickStable(page, '[data-side-tab="files"]');
+  await expect(page.locator('#side-tabpanel-files')).toBeVisible();
+  const body = page.locator(`#route-library-tab-${section}`);
   await expect(body).toBeAttached();
   const className = await body.getAttribute('class');
   if (className?.includes('collapsed')) {
-    await clickStable(page, '#file-management-toggle-header h3');
+    await clickStable(page, `#route-library-${section}-toggle-header h3`);
   }
   await expect(body).not.toHaveClass(/collapsed/);
 }
@@ -373,8 +381,7 @@ test('map-pack tile import writes and clears one offline tile pack index entry',
 test('web build exposes app-only offline basemap registry without enabling import', async ({ page }) => {
   const consoleErrors = await openApp(page);
   await clearOfflineTileCaches(page);
-  await openRouteLibrary(page);
-  await clickStable(page, '[data-route-library-tab="offline"]');
+  await openRouteLibrary(page, 'offline');
 
   await expect(page.locator('#btn-import-offline-map-source')).toBeDisabled();
   await expect(page.locator('#offline-map-source-list')).toContainText(/Web 版不支援|Web version/);
@@ -401,8 +408,7 @@ test('web build exposes app-only offline basemap registry without enabling impor
   await page.reload();
   await expect(page.locator('#map')).toBeVisible();
   await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
-  await openRouteLibrary(page);
-  await clickStable(page, '[data-route-library-tab="offline"]');
+  await openRouteLibrary(page, 'offline');
 
   await expect(page.locator('#offline-map-source-list .offline-map-source-item')).toHaveCount(1);
   await expect(page.locator('#offline-map-source-list')).toContainText('MOI_OSM_Taiwan_TOPO_Lite.map');
@@ -535,6 +541,7 @@ test('reset defaults clears app state but keeps favorites', async ({ page }) => 
   await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });
 
   page.once('dialog', (dialog) => dialog.accept());
+  await openRouteLibrary(page, 'import');
   await clickStable(page, '#btn-reset-defaults');
   await page.waitForLoadState('domcontentloaded');
   await page.locator('#loading-screen.hidden').waitFor({ state: 'attached' });

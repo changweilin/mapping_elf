@@ -2,7 +2,8 @@
  * Detailed catchment table controller (bottom-panel view).
  * Extracted from src/main.js; accesses shared app state/callbacks through ctx.
  */
-import { fetchHydroData, computeHydroIndicators } from '../modules/catchmentHydro.js';
+import { fetchHydroData, computeHydroIndicators, computeGeometryRows } from '../modules/catchmentHydro.js';
+import { formatElevation } from '../modules/utils.js';
 
 export function createCatchmentTableController(ctx) {
   // =========== Detailed Catchment Table (bottom-panel view) ===========

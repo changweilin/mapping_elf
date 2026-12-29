@@ -33,8 +33,26 @@ const DEFAULT_STATE = () => ({
     bottomPanelView: 'elev',
     activeTool: null,
   },
+  pace: {
+    unit: 'kmh',
+    activity: 'hiking',
+    calibrationEnabled: false,
+    calibrationFactor: 1,
+    calibrationTrackCount: 0,
+  },
+  favorites: {
+    count: 0,
+    max: 10,
+    currentSavedId: null,
+  },
+  elevationMarkers: {
+    count: 0,
+    showWpIcon: true,
+    showImIcon: true,
+  },
   versions: {
     route: 0,
+    waypoint: 0,
     pace: 0,
     elevation: 0,
     weather: 0,

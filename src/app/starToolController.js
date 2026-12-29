@@ -360,7 +360,7 @@ export function createStarToolController(ctx) {
     if (active) {
       ctx.updateMapCenterVariables();
       ctx.setMeasureActive(false);
-      setShapeActive(false);
+      ctx.setShapeActive(false);
       ctx.closeFeaturePanels();
       ensureStarLayers();
       if (!starResults.length) {
@@ -679,7 +679,7 @@ export function createStarToolController(ctx) {
   // --- Wiring -----------------------------------------------------------------
   btnStarTool?.addEventListener('click', () => {
     const opening = starPanel?.classList.contains('hidden');
-    if (opening) { ctx.setMeasureActive(false); setShapeActive(false); }   // shared map corner
+    if (opening) { ctx.setMeasureActive(false); ctx.setShapeActive(false); }   // shared map corner
     setStarActive(opening);
     ctx.closeRadialMenu();
   });
@@ -825,35 +825,28 @@ export function createStarToolController(ctx) {
     });
   }
 
-  function setRouteLibraryTab(name = 'saved') {
-    const tabName = ['saved', 'offline', 'import'].includes(name) ? name : 'saved';
-    document.querySelectorAll('[data-route-library-tab]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.routeLibraryTab === tabName);
-    });
-    document.querySelectorAll('.route-library-tab-panel').forEach((panel) => {
-      panel.classList.toggle('active', panel.id === `route-library-tab-${tabName}`);
-    });
-  }
-
-  function openRouteLibrary(tabName = 'saved') {
-    if (!ctx.sidePanel.classList.contains('open')) ctx.sidePanel.classList.add('open');
-    const section = document.getElementById('file-management-section');
-    const header = document.getElementById('file-management-toggle-header');
-    const body = document.getElementById('file-management-body');
+  function expandRouteLibrarySection(name = 'saved') {
+    const sectionName = ['saved', 'offline', 'import'].includes(name) ? name : 'saved';
+    const section = document.getElementById(`route-library-section-${sectionName}`);
+    const header = section?.querySelector('.collapsible-header');
+    const body = section?.querySelector('.collapsible-body');
     body?.classList.remove('collapsed');
     header?.classList.remove('collapsed');
+    return section;
+  }
+
+  function setRouteLibraryTab(name = 'saved') {
+    expandRouteLibrarySection(name);
+  }
+
+  function openRouteLibrary(sectionName = 'saved') {
+    if (!ctx.sidePanel.classList.contains('open')) ctx.sidePanel.classList.add('open');
+    ctx.setSidePanelTab?.('files', { resetScroll: false });
+    const section = expandRouteLibrarySection(sectionName);
     section?.scrollIntoView({ block: 'nearest' });
-    setRouteLibraryTab(tabName);
     ctx.updateRouteLibraryCurrent();
     ctx.renderFavoritesList();
   }
-
-  document.querySelectorAll('[data-route-library-tab]').forEach((btn) => {
-    btn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      setRouteLibraryTab(btn.dataset.routeLibraryTab);
-    });
-  });
 
   ctx.btnExportGpx.addEventListener('click', ctx.openExportModal);
   ctx.btnImportGpx.addEventListener('click', pickRouteFile);

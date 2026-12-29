@@ -152,12 +152,20 @@ async function addWaypointsAtFractions(page, points) {
 }
 
 async function addWaypointByCoordinateSearch(page, lat, lng, expectedCount) {
-  await page.locator('#search-input').fill(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
-  await page.locator('#btn-search').click();
-  const addButton = page.locator('#search-results .search-result-add').first();
+  const bar = page.locator('#map-search-bar');
+  if (await bar.evaluate((el) => el.classList.contains('hidden'))) {
+    await page.locator('#btn-map-search').click();
+    await expect(bar).toBeVisible();
+  }
+  await page.locator('#map-search-input').fill(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
+  await page.locator('#btn-map-search-go').click();
+  const addButton = page.locator('#map-search-results .search-result-add').first();
   await expect(addButton).toBeVisible();
+  await expect(page.locator('#route-weather-busy-overlay')).toBeHidden({ timeout: 15000 });
+  await expect(addButton).toBeEnabled();
   await addButton.click();
   await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(expectedCount);
+  await page.locator('#btn-map-search-close').click();
 }
 
 async function addCoordinateSearchWaypoints(page, coords) {

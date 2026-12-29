@@ -4,6 +4,7 @@
 import 'leaflet/dist/leaflet.css';
 import './styles/tokens.css';
 import './styles/main.css';
+import './styles/ui-polish.css';
 
 import { MapManager } from './modules/mapManager.js';
 import { RouteEngine } from './modules/routeEngine.js';
@@ -13,14 +14,11 @@ import { formatDistance, formatElevation, formatCoords, copyToClipboard, showNot
 import { ACTIVITY_PROFILES, DEFAULT_PACE_PARAMS, computeCumulativeTimes, computeTripStats, computeFatigueSeries, formatDuration, formatDurationHHMM, defaultSpeed, computeCalibrationFromTracks, summarizeImportedTrackForCalibration } from './modules/paceEngine.js';
 import { applyTranslations, getLanguage, initI18n, LANGUAGES, setLanguage, t, translatePhrase, translateWeatherText, tWmo } from './modules/i18n.js';
 import { RESET_STATE_KEYS } from './modules/stateKeys.js';
-import { estimateMapPackTiles } from './modules/tileEstimator.js';
 import { buildWeatherPointsFromState } from './modules/weatherPointBuilder.js';
 import { platform } from './platform/index.js';
 import { computeCatchment } from './modules/catchmentEngine.js';
 import { fetchHydroData, computeHydroIndicators, computeGeometryRows } from './modules/catchmentHydro.js';
 import { countShapeCorners, detectRouteSpurs, needsDistanceCalibration, nextCalibratedTarget, planRefinementTs, planSpurRetraction, ringRouteDeviation, rotationCandidates, routeOverlapRatio, selectStartFractionCandidates, selectWaypointTs, shapeSimilarity, strokeToLatLngRing, suggestWaypointCount, totalSpurLengthM, waypointsFromTs, isExcessiveLegDetour } from './modules/shapeRoutePlanner.js';
-import { shapeSolverClient } from './modules/shapeSolverClient.js';
-import { getShapePresetPoints } from './modules/shapePresets.js';
 import { createDrawingBoardController } from './app/drawingBoardController.js';
 import { createWeatherCardController } from './app/weatherCardController.js';
 import { createTerrainViewerController } from './app/terrainViewerController.js';
@@ -28,16 +26,13 @@ import { createStarToolController } from './app/starToolController.js';
 import { createMapPackController } from './app/mapPackController.js';
 import { createCatchmentTableController } from './app/catchmentTableController.js';
 import { createKeywordSearchController } from './app/keywordSearchController.js';
+import { createPaceController } from './app/paceController.js';
+import { createFavoritesController } from './app/favoritesController.js';
+import { createElevationMarkersController } from './app/elevationMarkersController.js';
+import { appStore } from './app/appStore.js';
+import { createUndoHistory } from './app/undoHistory.js';
 // 魔法陣 (star tool) — logic ported 1:1 from the mapping_star project.
-import { categoryById } from './modules/star/categories.js';
-import { fetchPoisDetailed } from './modules/star/overpass.js';
-import { searchPlaces } from './modules/star/placeSearch.js';
-import { solveStarFromPoisSteps } from './modules/star/solver.js';
-import { maxAngleToleranceForMode, starLineSequencesForMode, starModeLabel } from './modules/star/starPatterns.js';
-import { MAGIC_DRAW_SHAPE_OPTIONS, getMagicDrawVariantOption, MAGIC_DRAW_VARIANT_OPTIONS } from './modules/star/magicDraw.js';
-import { MAGIC_SPEED_OPTIONS, ZODIAC_CONSTELLATIONS, getMagicAnimationOptions } from './modules/star/magicCircle.js';
-import { getCategoryGroups, loadStarSettings, loadStarToolState, normalizeStarSettings, saveStarSettings, saveStarToolState } from './modules/star/starSettings.js';
-import { makeRadiusBounds, makeStarBounds, renderMagicCircle, renderSearchContext } from './modules/star/starLayers.js';
+// (src/modules/star/* imports live exclusively in src/app/starToolController.js)
 
 function showNotification(message, type = 'info', duration = 3500) {
   rawShowNotification(translatePhrase(message), type, duration);
@@ -1102,6 +1097,109 @@ const catchmentDetailUnlocked = (colIdx) => {
 const cardDetailUnlocked = (colIdx) =>
   (weatherEnabled && hasLoadedWeatherCardInfo(colIdx)) || catchmentDetailUnlocked(colIdx);
 
+// Side panel 3-tab controller (規劃 / 顯示 / 檔案).
+// Keeps all tabpanels in the DOM (hidden when inactive) so existing getElementById
+// wiring remains intact across tabs.
+const SIDE_PANEL_TAB_STORAGE_KEY = 'mappingElf_sideTab';
+const SIDE_PANEL_TABS = ['plan', 'display', 'files'];
+
+function setSidePanelTab(name = 'plan', { persist = true, resetScroll = true } = {}) {
+  const tabName = SIDE_PANEL_TABS.includes(name) ? name : 'plan';
+  document.querySelectorAll('[data-side-tab]').forEach((btn) => {
+    const isSelected = btn.dataset.sideTab === tabName;
+    btn.classList.toggle('active', isSelected);
+    btn.setAttribute('aria-selected', String(isSelected));
+    btn.tabIndex = isSelected ? 0 : -1;
+  });
+  document.querySelectorAll('[data-side-tabpanel]').forEach((panel) => {
+    const isSelected = panel.dataset.sideTabpanel === tabName;
+    panel.classList.toggle('active', isSelected);
+    panel.hidden = !isSelected;
+  });
+  if (persist) {
+    try { sessionStorage.setItem(SIDE_PANEL_TAB_STORAGE_KEY, tabName); } catch (_) { }
+  }
+  if (resetScroll && sidePanel) {
+    sidePanel.scrollTop = 0;
+  }
+}
+
+function updatePlanTabBadge() {
+  const badge = document.getElementById('side-tab-plan-badge');
+  if (!badge) return;
+  const count = Array.isArray(mapManager?.waypoints) ? mapManager.waypoints.length : 0;
+  if (count > 0) {
+    badge.textContent = String(count);
+    badge.classList.remove('hidden');
+  } else {
+    badge.textContent = '';
+    badge.classList.add('hidden');
+  }
+}
+
+function initSidePanelTabs() {
+  const tabs = Array.from(document.querySelectorAll('#side-panel-tabs [role="tab"]'));
+  if (!tabs.length) return;
+  tabs.forEach((tab, idx) => {
+    tab.addEventListener('click', () => {
+      setSidePanelTab(tab.dataset.sideTab);
+    });
+    tab.addEventListener('keydown', (e) => {
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabs.length - 1;
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      const target = tabs[nextIdx];
+      setSidePanelTab(target.dataset.sideTab);
+      target.focus();
+    });
+  });
+  let initialTab = 'plan';
+  try {
+    const stored = sessionStorage.getItem(SIDE_PANEL_TAB_STORAGE_KEY);
+    if (SIDE_PANEL_TABS.includes(stored)) initialTab = stored;
+  } catch (_) { }
+  setSidePanelTab(initialTab, { persist: false, resetScroll: false });
+}
+
+// Mirror weather/catchment controls in the 顯示 tab with the canonical inputs
+// inside #weather-panel / #catchment-panel. Canonical change handlers ONLY sync
+// properties back onto mirrors (never re-dispatch change) to prevent loops.
+function syncDisplayControlMirrors() {
+  document.querySelectorAll('[data-mirror-for]').forEach((mirror) => {
+    const canonical = document.getElementById(mirror.dataset.mirrorFor);
+    if (!canonical) return;
+    mirror.checked = !!canonical.checked;
+    mirror.disabled = !!canonical.disabled;
+  });
+  document.getElementById('display-catchment-mirror-group')?.classList.toggle('feature-off', !catchmentEnabled);
+}
+
+function initDisplayControlMirrors() {
+  document.querySelectorAll('[data-mirror-for]').forEach((mirror) => {
+    const canonical = document.getElementById(mirror.dataset.mirrorFor);
+    if (!canonical) return;
+    mirror.addEventListener('change', () => {
+      canonical.checked = mirror.checked;
+      canonical.dispatchEvent(new Event('change'));
+      syncDisplayControlMirrors();
+    });
+    canonical.addEventListener('change', () => {
+      syncDisplayControlMirrors();
+    });
+  });
+  document.getElementById('btn-display-open-weather')?.addEventListener('click', () => {
+    setWeatherPanelActive(true);
+  });
+  document.getElementById('btn-display-open-catchment')?.addEventListener('click', () => {
+    setCatchmentPanelActive(true);
+  });
+  syncDisplayControlMirrors();
+}
+
 // Lock (never hide) every 集水區 entry point, so the feature stays discoverable
 // and the switch's effect is visible right where the user is already looking.
 function syncCatchmentEnabledUI() {
@@ -1123,6 +1221,7 @@ function syncCatchmentEnabledUI() {
   document.getElementById('catchment-settings-group')?.classList.toggle('feature-off', !on);
   // 副航點的詳細集水區 sits under both masters, so it has a single owner below.
   syncIntermediateEnabledUI();
+  syncDisplayControlMirrors();
   // The 3D 集水區 button also depends on the route having 主航點, so its disabled
   // state is owned by the terrain availability pass (which reads this flag too).
   updateTerrainToggleAvailability();
@@ -1148,6 +1247,7 @@ function syncIntermediateEnabledUI() {
     collectiveImEl.disabled = !on || !!document.getElementById('collective-all-waypoints')?.checked;
   }
   document.querySelectorAll('.intermediate-gated').forEach((el) => el.classList.toggle('is-im-locked', !on));
+  syncDisplayControlMirrors();
 }
 
 // Flip the master switch. Turning it off must not leave live catchment state
@@ -1248,22 +1348,22 @@ let activeRoutePlanAbort = null;   // AbortController for the in-flight route pl
 let geocodeRunSeq = 0;
 
 function bumpRouteVersion() {
-  routeVersion += 1;
+  routeVersion = appStore.bumpVersion('route');
   routeMetricsCache = null;
 }
 
 function bumpWaypointVersion() {
-  waypointVersion += 1;
+  waypointVersion = appStore.bumpVersion('waypoint');
   routeMetricsCache = null;
 }
 
 function bumpPaceVersion() {
-  paceVersion += 1;
+  paceVersion = appStore.bumpVersion('pace');
   paceComputationCache = null;
 }
 
 function bumpElevationVersion() {
-  elevationVersion += 1;
+  elevationVersion = appStore.bumpVersion('elevation');
   paceComputationCache = null;
 }
 
@@ -1389,6 +1489,7 @@ if (typeof window !== 'undefined' && window.__mappingElfTestHooks) {
   // Lets a spec raise a progress readout on its own, so the shared card's
   // per-device layout can be asserted without faking a whole data load.
   window.__mappingElfTestHooks.beginBusyTask = beginRouteWeatherBusyTask;
+  window.__mappingElfTestHooks.setSidePanelTab = setSidePanelTab;
   Object.defineProperty(window.__mappingElfTestHooks, 'lastShapeOptimizationResult', {
     get: () => drawingBoardController.getLastShapeOptimizationResult(),
     configurable: true,
@@ -1480,12 +1581,11 @@ function emitTestEvent(type, detail = {}) {
 // =========== Undo/Redo History ===========
 // Snapshot-based history for all route-planning actions:
 // waypoint add/remove/drag/reorder/clear, custom-name edits, nav-mode toggle, import.
+const historyStack = createUndoHistory({ maxEntries: 50, isEqual: _snapsEqual });
 const history = {
-  undo: [],
-  redo: [],
-  current: null,
   suppressed: false,
-  MAX: 50,
+  get current() { return historyStack.current(); },
+  set current(snap) { historyStack.replaceCurrent(snap); },
 };
 
 function _captureSnapshot() {
@@ -1517,14 +1617,7 @@ function _snapsEqual(a, b) {
 
 function historyRecord() {
   if (history.suppressed) return;
-  const next = _captureSnapshot();
-  if (history.current && _snapsEqual(history.current, next)) return;
-  if (history.current) {
-    history.undo.push(history.current);
-    if (history.undo.length > history.MAX) history.undo.shift();
-  }
-  history.current = next;
-  history.redo = [];
+  if (!historyStack.push(_captureSnapshot())) return;
   _updateHistoryButtons();
 }
 
@@ -1581,17 +1674,15 @@ function _restoreSnapshot(snap) {
 }
 
 function historyUndo() {
-  if (history.undo.length === 0) return;
-  const target = history.undo.pop();
-  history.redo.push(history.current);
+  if (!historyStack.canUndo()) return;
+  const target = historyStack.undo();
   _restoreSnapshot(target);
   showNotification('已復原', 'info', 1200);
 }
 
 function historyRedo() {
-  if (history.redo.length === 0) return;
-  const target = history.redo.pop();
-  history.undo.push(history.current);
+  if (!historyStack.canRedo()) return;
+  const target = historyStack.redo();
   _restoreSnapshot(target);
   showNotification('已取消復原', 'info', 1200);
 }
@@ -1601,19 +1692,18 @@ function _updateHistoryButtons() {
   // track disables them. (These buttons are no longer in the blunt disable selector,
   // so this is their single source of truth.)
   const frozen = !!importedTrackMode || (isRouteWeatherBusy() && !isDataLoadEditMode());
-  const undoDisabled = frozen || history.undo.length === 0;
+  const undoDisabled = frozen || !historyStack.canUndo();
   if (btnUndo) btnUndo.disabled = undoDisabled;
   if (btnMapUndo) {
     btnMapUndo.disabled = undoDisabled;
     btnMapUndo.classList.toggle('hidden', undoDisabled);
   }
-  if (btnRedo) btnRedo.disabled = frozen || history.redo.length === 0;
+  if (btnRedo) btnRedo.disabled = frozen || !historyStack.canRedo();
 }
 
 function historyInit() {
-  history.current = _captureSnapshot();
-  history.undo = [];
-  history.redo = [];
+  historyStack.clear();
+  historyStack.push(_captureSnapshot());
   _updateHistoryButtons();
 }
 
@@ -1753,6 +1843,7 @@ function applySettingsFromStorage() {
   applyCatchmentInfoEnabled(catchmentInfoEnabled, { persist: false });
   const weatherEnableReloadEl = document.getElementById('weather-enable');
   if (weatherEnableReloadEl) weatherEnableReloadEl.checked = weatherEnabled;
+  syncDisplayControlMirrors();
   syncWeatherCacheSettingsUI();
 
   // Refresh UI
@@ -2033,365 +2124,103 @@ const paceCalibrationClear = document.getElementById('btn-pace-calibration-clear
 const paceCalibrationList = document.getElementById('pace-calibration-list');
 const paceCalibrationFactor = document.getElementById('pace-calibration-factor');
 
-/** Convert km/h → displayed value in current unit */
-function kmhToDisplayForUnit(v, unit = paceUnit) {
-  return unit === 'shanhe' ? +(SHANHE_BASE / v).toFixed(2)
-    : unit === 'minkm' ? +(60 / v).toFixed(1)
-      : +v.toFixed(2);
-}
-
-/** Convert displayed value → km/h */
-function displayToKmhForUnit(v, unit = paceUnit) {
-  return unit === 'shanhe' ? SHANHE_BASE / v
-    : unit === 'minkm' ? 60 / v
-      : v;
-}
-
-function formatKmhForUnit(v, unit = paceUnit) {
-  return unit === 'shanhe' ? (SHANHE_BASE / v).toFixed(2)
-    : unit === 'minkm' ? (60 / v).toFixed(1)
-      : v.toFixed(2);
-}
-
-const kmhToDisplay = (v) => kmhToDisplayForUnit(v);
-const displayToKmh = (v) => displayToKmhForUnit(v);
-
-const PACE_UNIT_INPUT_SETTINGS = {
-  kmh: {
-    min: '0.5',
-    max: '80',
-    step: '0.5',
-    formatPlaceholder: (speedKmh) => speedKmh.toFixed(1),
-  },
-  minkm: {
-    min: '1',
-    max: '120',
-    step: '0.5',
-    formatPlaceholder: (speedKmh) => (60 / speedKmh).toFixed(1),
-  },
-  shanhe: {
-    min: '0.1',
-    max: '10',
-    step: '0.05',
-    formatPlaceholder: (speedKmh) => (SHANHE_BASE / speedKmh).toFixed(2),
-  },
-};
-
-function getPaceUnitInputSettings(unit = paceUnit) {
-  return PACE_UNIT_INPUT_SETTINGS[unit] || PACE_UNIT_INPUT_SETTINGS.kmh;
-}
-
-function formatFlatPacePlaceholder(speedKmh, unit = paceUnit) {
-  const speed = Number(speedKmh);
-  if (!Number.isFinite(speed) || speed <= 0) return '—';
-  return getPaceUnitInputSettings(unit).formatPlaceholder(speed);
-}
-
-function applyFlatPaceInputConstraints(input = paceFlatInput, unit = paceUnit) {
-  if (!input) return;
-  const settings = getPaceUnitInputSettings(unit);
-  input.min = settings.min;
-  input.max = settings.max;
-  input.step = settings.step;
-}
-
-function setDynamicPlaceholder(input, placeholder) {
-  if (!input) return;
-  input.setAttribute('data-i18n-originalplaceholder', placeholder);
-  input.placeholder = placeholder;
-}
-
-function syncCalibrationIntoPaceParams() {
-  paceParams = {
-    ...DEFAULT_PACE_PARAMS,
-    ...paceParams,
-    calibrationEnabled: !!paceCalibration.enabled,
-    calibrationFactor: Number(paceCalibration.factor) || 1,
-  };
-}
-
-function savePaceCalibration() {
-  paceCalibration = {
-    enabled: !!paceCalibration.enabled,
-    factor: Number(paceCalibration.factor) || 1,
-    tracks: (paceCalibration.tracks || []).slice(0, 5),
-  };
-  localStorage.setItem(LS_PACE_CALIBRATION_KEY, JSON.stringify(paceCalibration));
-  syncCalibrationIntoPaceParams();
-  localStorage.setItem(LS_PACE_PARAMS_KEY, JSON.stringify(paceParams));
-  bumpPaceVersion();
-}
-
-function formatCalibrationTrackSummary(track) {
-  const distKm = ((track.distanceM || 0) / 1000).toFixed(1);
-  const est = formatDuration(track.estimatedH || 0, getLanguage());
-  return `${distKm} km · +${Math.round(track.ascentM || 0)} m / -${Math.round(track.descentM || 0)} m · ${translatePhrase('預估')} ${est}`;
-}
-
-function syncPaceCalibrationUI() {
-  if (paceCalibrationEnable) paceCalibrationEnable.checked = !!paceCalibration.enabled;
-  if (paceCalibrationFactor) {
-    paceCalibrationFactor.textContent = `個人校正 ×${(Number(paceCalibration.factor) || 1).toFixed(2)}`;
-    paceCalibrationFactor.classList.toggle('disabled', !paceCalibration.enabled);
-  }
-  if (!paceCalibrationList) return;
-  const tracks = paceCalibration.tracks || [];
-  if (tracks.length === 0) {
-    paceCalibrationList.innerHTML = '<div class="pace-calibration-empty">尚未載入校正軌跡</div>';
-    return;
-  }
-  paceCalibrationList.innerHTML = tracks.map((track, idx) => `
-    <div class="pace-calibration-item" data-idx="${idx}">
-      <div class="pace-calibration-main">
-        <div class="pace-calibration-name">${_escapeHtml(track.name || `Track ${idx + 1}`)}</div>
-        <div class="pace-calibration-meta">${_escapeHtml(formatCalibrationTrackSummary(track))}</div>
-      </div>
-      <label class="pace-calibration-hours">
-        <span>實際</span>
-        <input type="number" min="0.1" step="0.1" value="${track.actualHours ?? ''}" data-calibration-hours="${idx}" placeholder="小時">
-      </label>
-      <button type="button" class="btn-secondary pace-calibration-remove" data-calibration-remove="${idx}">移除</button>
-    </div>
-  `).join('');
-
-  paceCalibrationList.querySelectorAll('[data-calibration-hours]').forEach(input => {
-    input.addEventListener('change', () => {
-      const idx = parseInt(input.dataset.calibrationHours);
-      const val = parseFloat(input.value);
-      if (paceCalibration.tracks[idx]) {
-        paceCalibration.tracks[idx].actualHours = Number.isFinite(val) && val > 0 ? val : null;
-        savePaceCalibration();
-      }
-    });
-  });
-  paceCalibrationList.querySelectorAll('[data-calibration-remove]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const idx = parseInt(btn.dataset.calibrationRemove);
-      paceCalibration.tracks.splice(idx, 1);
-      savePaceCalibration();
-      syncPaceCalibrationUI();
-      updateTimeStat();
-      updateIntermediateMarkers();
-      renderWeatherPanel();
-    });
-  });
-}
-
-async function parseCalibrationFile(file) {
-  const ext = file.name.split('.').pop().toLowerCase();
-  const text = await platform.readFileAsText(file);
-  const { GpxExporter, KmlExporter } = await ensureRouteExporters();
-  let result;
-  if (ext === 'gpx') result = GpxExporter.parse(text);
-  else if (ext === 'kml') result = KmlExporter.parse(text);
-  else throw new Error('Unsupported calibration file');
-  const summary = summarizeImportedTrackForCalibration(
-    result,
-    null,
-    speedActivity || 'hiking',
-    { ...paceParams, calibrationEnabled: false, calibrationFactor: 1 }
-  );
-  return {
-    id: `cal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-    name: file.name,
-    ...summary,
-  };
-}
-
-async function loadPaceCalibrationFiles(files) {
-  if (hasActiveLongComputeTask()) { showLongComputeBusyNotice(); return; }
-  const incoming = Array.from(files || []).filter(file => /\.(gpx|kml)$/i.test(file.name));
-  if (incoming.length === 0) {
-    showNotification('請選擇 GPX 或 KML 軌跡', 'warning');
-    return;
-  }
-  const remainingSlots = Math.max(0, 5 - (paceCalibration.tracks?.length || 0));
-  if (remainingSlots <= 0) {
-    showNotification('最多只能保留 5 條校正軌跡', 'warning');
-    return;
-  }
-  const selected = incoming.slice(0, remainingSlots);
-  if (incoming.length > selected.length) showNotification('已達 5 條上限，只載入前幾條軌跡', 'warning');
-
-  // Each file is read, parsed and summarised (distance/ascent/pace) — seconds
-  // apiece on a long track. Display-only ('none'): calibration tracks are
-  // separate data from the current route, so editing stays free.
-  const busyTask = beginRouteWeatherBusyTask({
-    title: '載入校正軌跡',
-    detail: `讀取軌跡 0/${selected.length}`,
-    progress: 0,
-    lockScope: 'none',
-  });
-  const loaded = [];
-  try {
-    // Counts files attempted, not files kept — a rejected track must still
-    // advance the bar instead of stalling it.
-    let processed = 0;
-    for (const file of selected) {
-      try {
-        loaded.push(await parseCalibrationFile(file));
-      } catch (err) {
-        console.error('Calibration track parse failed:', file.name, err);
-        showNotification(`校正軌跡讀取失敗：${file.name}`, 'error');
-      }
-      processed++;
-      busyTask.set({
-        detail: `讀取軌跡 ${processed}/${selected.length}`,
-        progress: (processed / selected.length) * 100,
-      });
-    }
-  } finally {
-    busyTask.end();
-  }
-  if (loaded.length > 0) {
-    paceCalibration.tracks = [...(paceCalibration.tracks || []), ...loaded].slice(0, 5);
-    savePaceCalibration();
-    syncPaceCalibrationUI();
-    showNotification(`已載入 ${loaded.length} 條校正軌跡`, 'success');
-  }
-}
-
-function computeAndApplyPaceCalibration() {
-  const result = computeCalibrationFromTracks(paceCalibration.tracks || []);
-  if (result.count === 0) {
-    showNotification('請先為至少一條校正軌跡輸入實際耗時', 'warning');
-    return;
-  }
-  paceCalibration.factor = result.factor;
-  paceCalibration.enabled = true;
-  savePaceCalibration();
-  syncPaceCalibrationUI();
-  updateTimeStat();
-  updateIntermediateMarkers();
-  renderWeatherPanel();
-  const clipNote = result.clipped ? '，倍率已限制在 0.6–1.8' : '';
-  showNotification(`個人校正已更新：×${result.factor.toFixed(2)}${clipNote}`, result.clipped ? 'warning' : 'success');
-}
-
-/** Sync placeholder and input constraints to current unit */
-function updateFlatPlaceholder() {
-  if (!paceFlatInput) return;
-  const body = parseFloat(paceBodyWeight?.value) || 70;
-  const pack = parseFloat(pacePackWeight?.value) || 0;
-  const spdKmh = defaultSpeed(speedActivity, body, pack);
-  applyFlatPaceInputConstraints(paceFlatInput, paceUnit);
-  setDynamicPlaceholder(paceFlatInput, formatFlatPacePlaceholder(spdKmh, paceUnit));
-}
-
-
-function shouldShowTimeStat() {
-  return speedIntervalMode || segmentIntervalKm > 0 || ['driving', 'motorcycle'].includes(speedActivity);
-}
-
-function syncRouteSpeedLimitOffsetUI() {
-  const isMotor = ['motorcycle', 'driving'].includes(routeEngine.mode);
-  const routeSpeedRow = document.getElementById('route-speed-limit-row');
-  if (routeSpeedRow) {
-    routeSpeedRow.style.display = isMotor ? 'flex' : 'none';
-  }
-  const paceSpeedOffsetField = document.getElementById('pace-speed-limit-offset-field');
-  if (paceSpeedOffsetField) {
-    paceSpeedOffsetField.style.display = isMotor ? '' : 'none';
-  }
-  const offset = paceParams.speedLimitOffsetKmH ?? 0;
-  const routeInput = document.getElementById('route-speed-limit-offset-input');
-  if (routeInput && document.activeElement !== routeInput) {
-    routeInput.value = offset;
-  }
-  const paceInput = document.getElementById('pace-speed-limit-offset-input');
-  if (paceInput && document.activeElement !== paceInput) {
-    paceInput.value = offset;
-  }
-}
-
-function onSpeedLimitOffsetChange(val) {
-  const num = parseInt(val, 10);
-  const offset = Number.isFinite(num) ? Math.max(-60, Math.min(60, num)) : 0;
-  paceParams = {
-    ...paceParams,
-    speedLimitOffsetKmH: offset,
-  };
-  localStorage.setItem(LS_PACE_PARAMS_KEY, JSON.stringify(paceParams));
-  bumpPaceVersion();
-  syncRouteSpeedLimitOffsetUI();
-  updateTimeStat();
-  updateIntermediateMarkers();
-  renderWeatherPanel();
-}
-
-function shouldShowEnergyStats() {
-  return !['driving', 'motorcycle'].includes(speedActivity);
-}
-
-function syncPaceActivityApplicabilityUi() {
-  const showEnergy = shouldShowEnergyStats();
-  const showTime = shouldShowTimeStat();
-  const active = speedIntervalMode || segmentIntervalKm > 0;
-  const paceLoadRow = document.getElementById('pace-load-row');
-  const paceFatigueField = document.getElementById('pace-fatigue-field');
-  if (paceLoadRow) paceLoadRow.style.display = showEnergy ? '' : 'none';
-  if (paceFatigueField) paceFatigueField.style.display = showEnergy ? '' : 'none';
-  syncRouteSpeedLimitOffsetUI();
-  if (statTimeCard) statTimeCard.style.display = showTime ? '' : 'none';
-  if (paceRestRow) {
-    paceRestRow.style.display = showEnergy && paceFatigueLevelEl?.value !== 'none' ? '' : 'none';
-  }
-  if (statKcalCard) statKcalCard.style.display = active && showEnergy ? '' : 'none';
-  if (statIntakeCard) statIntakeCard.style.display = active && showEnergy ? '' : 'none';
-  if (!showEnergy) {
-    if (statKcal) statKcal.textContent = '—';
-    if (statIntake) statIntake.textContent = '—';
-  }
-}
-
-function applySpeedActivity(nextActivity, options = {}) {
-  const {
-    convertFlatPace = true,
-    persist = true,
-    syncSelect = true,
-  } = options;
-  const normalized = normalizeSpeedActivity(nextActivity);
-  const previousActivity = normalizeSpeedActivity(speedActivity);
-  const changed = normalized !== previousActivity;
-
-  if (changed && convertFlatPace) {
-    const rawDisplay = parseFloat(paceFlatInput?.value);
-    if (paceFlatInput && !isNaN(rawDisplay) && paceFlatInput.value !== '') {
-      const currentKmh = displayToKmhForUnit(rawDisplay);
-      const body = parseFloat(paceBodyWeight?.value) || 70;
-      const pack = parseFloat(pacePackWeight?.value) || 0;
-      const prevDefault = defaultSpeed(previousActivity, body, pack);
-      const newDefault = defaultSpeed(normalized, body, pack);
-      if (prevDefault > 0) {
-        const newKmh = +(currentKmh / prevDefault * newDefault).toFixed(2);
-        paceFlatInput.value = formatKmhForUnit(newKmh);
-        paceParams = { ...paceParams, flatPaceKmH: newKmh };
-        localStorage.setItem(LS_PACE_PARAMS_KEY, JSON.stringify(paceParams));
-      }
-    }
-  }
-
-  speedActivity = normalized;
-  if (syncSelect) {
-    const speedActivityEl = document.getElementById('speed-activity-select');
-    if (speedActivityEl) speedActivityEl.value = speedActivity;
-  }
-  if (persist) localStorage.setItem(LS_SPEED_ACTIVITY_KEY, speedActivity);
-  if (changed) bumpPaceVersion();
-  updateFlatPlaceholder();
-  syncPaceActivityApplicabilityUi();
-  return changed;
-}
-
-// Pulse the pace-activity select when a route-mode change auto-syncs it, so
-// the route-mode ↔ pace-activity link stays visible to the user.
-function flashPaceActivitySync() {
-  const el = document.getElementById('speed-activity-select');
-  if (!el) return;
-  el.classList.remove('activity-sync-flash');
-  void el.offsetWidth; // restart the animation on back-to-back mode switches
-  el.classList.add('activity-sync-flash');
-}
+// =========== Pace & Calibration controller (extracted to src/app/paceController.js) ===========
+const paceController = createPaceController({
+  SHANHE_BASE,
+  LS_PACE_CALIBRATION_KEY,
+  LS_PACE_PARAMS_KEY,
+  LS_SPEED_ACTIVITY_KEY,
+  paceFlatInput,
+  paceBodyWeight,
+  pacePackWeight,
+  paceFatigueLevelEl,
+  paceRestRow,
+  paceCalibrationEnable,
+  paceCalibrationList,
+  paceCalibrationFactor,
+  statTime,
+  statTimeCard,
+  statKcal,
+  statKcalCard,
+  statIntake,
+  statIntakeCard,
+  elevationProfile,
+  routeEngine,
+  get _escapeHtml() { return _escapeHtml; },
+  get _renderWeatherCard() { return _renderWeatherCard; },
+  get _wcStates() { return _wcStates; },
+  get paceUnit() { return paceUnit; },
+  get paceParams() { return paceParams; },
+  set paceParams(v) { paceParams = v; },
+  get paceCalibration() { return paceCalibration; },
+  set paceCalibration(v) { paceCalibration = v; },
+  get speedActivity() { return speedActivity; },
+  set speedActivity(v) { speedActivity = v; },
+  get speedIntervalMode() { return speedIntervalMode; },
+  get segmentIntervalKm() { return segmentIntervalKm; },
+  get perSegmentMode() { return perSegmentMode; },
+  get strictLinearMode() { return strictLinearMode; },
+  get weatherPoints() { return weatherPoints; },
+  bumpPaceVersion,
+  ensureRouteExporters,
+  hasActiveLongComputeTask,
+  showLongComputeBusyNotice,
+  beginRouteWeatherBusyTask,
+  showNotification,
+  updateIntermediateMarkers,
+  renderWeatherPanel,
+  normalizeSpeedActivity,
+  getPaceComputation,
+  updateRouteLibraryCurrent: () => updateRouteLibraryCurrent(),
+  loadWeatherSettings,
+  getSavedCol,
+  saveWeatherSettings,
+  refreshWindyLinks,
+  fetchAllWeatherData,
+  historyRecord,
+  refreshWeatherDateDisplays,
+});
+const {
+  addHoursToDateTime,
+  applyFlatPaceInputConstraints,
+  applySpeedActivity,
+  cascadeIntervalTimes,
+  cascadeWeatherTimes,
+  colToMs,
+  computeAndApplyPaceCalibration,
+  displayToKmh,
+  displayToKmhForUnit,
+  enforceTimeOrdering,
+  findAdjacentWaypointIndex,
+  flashPaceActivitySync,
+  formatCalibrationTrackSummary,
+  formatFlatPacePlaceholder,
+  formatKmhForUnit,
+  getPaceUnitInputSettings,
+  getWeatherDateHead,
+  kmhToDisplay,
+  kmhToDisplayForUnit,
+  loadPaceCalibrationFiles,
+  onSpeedLimitOffsetChange,
+  parseCalibrationFile,
+  resetPaceToAnchor,
+  savePaceCalibration,
+  setColToMs,
+  setDynamicPlaceholder,
+  shouldShowEnergyStats,
+  shouldShowTimeStat,
+  syncCalibrationIntoPaceParams,
+  syncIntervalTimes,
+  syncIntervalTimesFromWP,
+  syncPaceActivityApplicabilityUi,
+  syncPaceCalibrationUI,
+  syncPaceWeatherTimes,
+  syncRouteSpeedLimitOffsetUI,
+  updateDateConstraints,
+  updateFlatPlaceholder,
+  updateTimeStat,
+  updateWeatherTimeAdjustButtons,
+} = paceController;
 
 function applyRouteMode(mode, options = {}) {
   const { syncPaceActivity = true } = options;
@@ -2557,6 +2386,9 @@ function initWaypointSettings() {
       refreshOpenWeatherCards();
     });
   }
+
+  initSidePanelTabs();
+  initDisplayControlMirrors();
 
   const importAutoSortEl = document.getElementById('import-auto-sort-enable');
   if (importAutoSortEl) {
@@ -2842,7 +2674,7 @@ const terrainViewerController = createTerrainViewerController({
   btnPanelNarrow,
   btnPanelWiden,
   buildDefaultRouteName,
-  captureFavorite,
+  captureFavorite: (...args) => captureFavorite(...args),
   get catchmentEnabled() { return catchmentEnabled; },
   closeRadialMenu,
   get currentElevations() { return currentElevations; },
@@ -2850,16 +2682,16 @@ const terrainViewerController = createTerrainViewerController({
   get currentRouteSpeedSegments() { return currentRouteSpeedSegments; },
   set currentRouteSpeedSegments(v) { currentRouteSpeedSegments = v; },
   elevationProfile,
-  get favoriteExportRequestSeq() { return favoriteExportRequestSeq; },
-  set favoriteExportRequestSeq(v) { favoriteExportRequestSeq = v; },
+  get favoriteExportRequestSeq() { return favoritesController.favoriteExportRequestSeq; },
+  set favoriteExportRequestSeq(v) { favoritesController.favoriteExportRequestSeq = v; },
   get favorites() { return favorites; },
   set favorites(v) { favorites = v; },
-  findSavedCurrentRoute,
+  findSavedCurrentRoute: (...args) => findSavedCurrentRoute(...args),
   getCatchmentFor,
   getCurrentPanelWidth,
   getSavedWeatherCells,
   getWaypointLabel,
-  handleAddFavorite,
+  handleAddFavorite: (...args) => handleAddFavorite(...args),
   hasRouteWeatherBusyTasks,
   get importedIntermediatePoints() { return importedIntermediatePoints; },
   get importedTrackMode() { return importedTrackMode; },
@@ -2868,10 +2700,10 @@ const terrainViewerController = createTerrainViewerController({
   get isProcessing() { return isProcessing; },
   get isWeatherFetching() { return isWeatherFetching; },
   get lastGpsLatLng() { return lastGpsLatLng; },
-  loadFavorite,
+  loadFavorite: (...args) => loadFavorite(...args),
   mapManager,
   get oLoopMode() { return oLoopMode; },
-  open3dForFavorite,
+  open3dForFavorite: (...args) => open3dForFavorite(...args),
   get paceParams() { return paceParams; },
   pausableLoadRuns,
   registerPausableLoad,
@@ -2892,11 +2724,11 @@ const terrainViewerController = createTerrainViewerController({
   get syncCatchmentBasins() { return syncCatchmentBasins; },
   toggleAppTheme,
   unparkLoadRun,
-  waitForFavoriteRouteReady,
+  waitForFavoriteRouteReady: (...args) => waitForFavoriteRouteReady(...args),
   waitIfLoadPaused,
   get waypointCumDistM() { return waypointCumDistM; },
   get waypointGradColors() { return waypointGradColors; },
-  waypointsMatch,
+  waypointsMatch: (...args) => waypointsMatch(...args),
   get weatherPoints() { return weatherPoints; },
 });
 const {
@@ -4204,12 +4036,14 @@ const starToolController = createStarToolController({
   get pendingNewWaypointIndex() { return pendingNewWaypointIndex; },
   set pendingNewWaypointIndex(v) { pendingNewWaypointIndex = v; },
   registerPausableLoad,
-  renderFavoritesList,
+  renderFavoritesList: (...args) => renderFavoritesList(...args),
   resetStats,
   get resetToDefaults() { return resetToDefaults; },
   routeEngine,
   setCurrentRouteData,
   setMeasureActive,
+  setShapeActive,
+  setSidePanelTab,
   showNotification,
   showRouteWeatherBusyNotice,
   sidePanel,
@@ -4217,7 +4051,7 @@ const starToolController = createStarToolController({
   get toolStateRestored() { return toolStateRestored; },
   unparkLoadRun,
   updateMapCenterVariables,
-  updateRouteLibraryCurrent,
+  updateRouteLibraryCurrent: (...args) => updateRouteLibraryCurrent(...args),
   waitIfLoadPaused,
   get waypointCumDistM() { return waypointCumDistM; },
   set waypointCumDistM(v) { waypointCumDistM = v; },
@@ -4802,6 +4636,7 @@ function hideAlternatives() {
 
 function updateWaypointList(waypoints) {
   updateRouteLibraryCurrent();
+  updatePlanTabBadge();
   const frozen = !!importedTrackMode || isRouteWeatherBusy();
   // While a data load holds the relaxed lock, the only in-list edit allowed is
   // deleting the LAST waypoint — surface just that one button (marked
@@ -5246,408 +5081,7 @@ function updateElevationStats(stats) {
   }
 }
 
-// =========== Pace / Speed Interval ===========
-
-/** Compute total travel time and calorie stats for the current route. */
-function updateTimeStat() {
-  const showTime = shouldShowTimeStat();
-  if (statTimeCard) statTimeCard.style.display = showTime ? '' : 'none';
-  if (!showTime || !statTime) return;
-  const pts = elevationProfile.points;
-  const elevs = elevationProfile.elevations;
-  const dists = elevationProfile.distances;
-  if (!pts || pts.length < 2 || !elevs.length) {
-    statTime.textContent = '—';
-    if (statKcal) statKcal.textContent = '—';
-    if (statIntake) statIntake.textContent = '—';
-    updateRouteLibraryCurrent();
-    return;
-  }
-  const pace = getPaceComputation(elevs, dists);
-  const times = pace.times;
-  const totalH = times[times.length - 1] || 0;
-  statTime.textContent = formatDuration(totalH, getLanguage());
-
-  if (!shouldShowEnergyStats()) {
-    if (statKcal) statKcal.textContent = '—';
-    if (statIntake) statIntake.textContent = '—';
-    syncPaceActivityApplicabilityUi();
-    updateRouteLibraryCurrent();
-    return;
-  }
-
-  const trip = pace.trip;
-  if (statKcal) statKcal.textContent = `${trip.kcalExpended.toLocaleString()} kcal`;
-  if (statIntake) statIntake.textContent = `${trip.kcalSuggested.toLocaleString()} kcal`;
-  syncPaceActivityApplicabilityUi();
-  updateRouteLibraryCurrent();
-}
-
-/** Convert a column header's current date+hour to milliseconds (local time). */
-function colToMs(th) {
-  const idx = th.dataset.idx;
-  if (idx === undefined) return 0;
-  const container = th.closest('#weather-table-container');
-  const d = container.querySelector(`.wt-th-date[data-idx="${idx}"] .wt-date-input`)?.value || '';
-  const h = parseInt(container.querySelector(`.wt-th-time[data-idx="${idx}"] .wt-time-select`)?.value ?? '0');
-  if (!d) return 0;
-  return new Date(d + 'T00:00:00').getTime() + h * 3600000;
-}
-
-/** Set a column header's date/time from a millisecond value (local time). */
-function setColToMs(th, ms) {
-  const idx = th.dataset.idx;
-  if (idx === undefined) return;
-  const d = new Date(Math.max(0, ms));
-  const y = d.getFullYear();
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const dy = String(d.getDate()).padStart(2, '0');
-  const container = th.closest('#weather-table-container');
-  const di = container.querySelector(`.wt-th-date[data-idx="${idx}"] .wt-date-input`);
-  const hs = container.querySelector(`.wt-th-time[data-idx="${idx}"] .wt-time-select`);
-  if (di) di.value = `${y}-${mo}-${dy}`;
-  if (hs) hs.value = String(d.getHours());
-}
-
-function getWeatherDateHead(container, idx) {
-  return container?.querySelector?.(`.wt-th-date[data-idx="${idx}"]`) || null;
-}
-
-function findAdjacentWaypointIndex(idx, direction) {
-  for (let i = idx + direction; i >= 0 && i < weatherPoints.length; i += direction) {
-    if (weatherPoints[i]?.isWaypoint) return i;
-  }
-  return -1;
-}
-
-/** Add elapsedH hours to a date/hour, returning the new { date, hour }. */
-function addHoursToDateTime(dateStr, startHour, elapsedH) {
-  const totalMins = startHour * 60 + Math.round(elapsedH * 60);
-  const addDays = Math.floor(totalMins / (24 * 60));
-  const finalHour = ((Math.floor(totalMins / 60) % 24) + 24) % 24;
-  // Use noon to avoid DST-boundary issues
-  const d = new Date(dateStr + 'T12:00:00');
-  d.setDate(d.getDate() + addDays);
-  const y = d.getFullYear();
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const dy = String(d.getDate()).padStart(2, '0');
-  return { date: `${y}-${mo}-${dy}`, hour: finalHour };
-}
-
-/**
- * Reset all waypoint dates/times based on a reference anchor (highlighted col
- * or col 0) using the pace-derived elapsed times. Overrides all manual edits
- * to bring the trip back to its "calculated" timing.
- */
-function resetPaceToAnchor() {
-  const container = document.getElementById('weather-table-container');
-  if (!container || weatherPoints.length === 0) return;
-
-  // 1. Identify anchor: Highlighted col OR col 0
-  const highlightedTh = container.querySelector('.wt-col-head.wt-col-highlight');
-  let anchorIdx = 0;
-  if (highlightedTh) {
-    anchorIdx = parseInt(highlightedTh.dataset.idx);
-  }
-
-  const anchorPt = weatherPoints[anchorIdx];
-  const anchorDate = container.querySelector(`.wt-th-date[data-idx="${anchorIdx}"] .wt-date-input`)?.value;
-  const hsSelect = container.querySelector(`.wt-th-time[data-idx="${anchorIdx}"] .wt-time-select`);
-  const anchorHour = parseInt(hsSelect?.value ?? '8');
-  const anchorElapsedH = anchorPt._elapsedH || 0;
-
-  if (!anchorDate) {
-    showNotification('請先設定基準航點的日期', 'warning');
-    return;
-  }
-
-  // 2. Cascade to all points
-  weatherPoints.forEach((pt, i) => {
-    // We update every point (waypoint or interval) to match the global pace timeline
-    const deltaH = (pt._elapsedH || 0) - anchorElapsedH;
-    const { date, hour } = addHoursToDateTime(anchorDate, anchorHour, deltaH);
-
-    const di = container.querySelector(`.wt-th-date[data-idx="${i}"] .wt-date-input`);
-    const hs = container.querySelector(`.wt-th-time[data-idx="${i}"] .wt-time-select`);
-
-    if (di) di.value = date;
-    if (hs) hs.value = String(hour);
-  });
-
-  // 3. Sync and Save
-  saveWeatherSettings();
-  refreshWindyLinks();
-  fetchAllWeatherData({ force: false });
-
-  // Refresh weather cards if any are open
-  if (typeof _wcStates !== 'undefined') {
-    _wcStates.forEach((mode, colIdx) => _renderWeatherCard(colIdx));
-  }
-
-  const label = anchorPt.label || (anchorPt.isWaypoint ? `航點 ${anchorPt.wpIndex + 1}` : '副航點');
-  showNotification(`已依據「${label}」重置配速時間`, 'success');
-  historyRecord();
-}
-
-/**
- * When speed mode is ON, cascade column 0's date/time to all other columns
- * using each point's _elapsedH.
- */
-function cascadeWeatherTimes() {
-  if (!speedIntervalMode || weatherPoints.length === 0) return;
-  const container = document.getElementById('weather-table-container');
-  if (!container) return;
-
-  const saved = loadWeatherSettings();
-  const col0 = getSavedCol(weatherPoints[0], 0, saved);
-  
-  let anchorDate = col0?.date || container.querySelector('.wt-th-date[data-idx="0"] .wt-date-input')?.value || '';
-  let anchorHour = parseInt(col0?.hour ?? container.querySelector('.wt-th-time[data-idx="0"] .wt-time-select')?.value ?? '8');
-  let anchorElapsedH = 0;
-  if (!anchorDate) return;
-
-  weatherPoints.forEach((pt, i) => {
-    if (i === 0) return;
-
-    const sv = getSavedCol(pt, i, saved);
-    if (pt.isWaypoint && sv && sv.date) {
-      anchorDate = sv.date;
-      anchorHour = parseInt(sv.hour);
-      anchorElapsedH = pt._elapsedH || 0;
-      // Already populated in DOM by renderWeatherPanel, but we update anchor to stop at this waypoint
-      return;
-    }
-
-    const deltaH = (pt._elapsedH || 0) - anchorElapsedH;
-    const { date, hour } = addHoursToDateTime(anchorDate, anchorHour, deltaH);
-    const di = container.querySelector(`.wt-th-date[data-idx="${i}"] .wt-date-input`);
-    const hs = container.querySelector(`.wt-th-time[data-idx="${i}"] .wt-time-select`);
-    if (di) di.value = date;
-    if (hs) hs.value = String(hour);
-  });
-}
-
-/**
- * Cascade interval (non-waypoint) column times from col-0's date/hour + each
- * point's _elapsedH.  Interval inputs are disabled so this is the only way
- * their displayed time can change.
- */
-/**
- * @param {boolean} [fromWP] - true = anchor each interval from its closest
- *   preceding waypoint (perSegmentMode ON, or any manual-edit cascade).
- *   false (default when perSegmentMode OFF) = anchor from col-0 so all
- *   times are continuous from trip start.
- */
-function cascadeIntervalTimes(fromWP = perSegmentMode) {
-  const container = document.getElementById('weather-table-container');
-  if (!container) return;
-  const startDate = container.querySelector('.wt-th-date[data-idx="0"] .wt-date-input')?.value || '';
-  const startHour = parseInt(container.querySelector('.wt-th-time[data-idx="0"] .wt-time-select')?.value ?? '8');
-  if (!startDate) return;
-
-  weatherPoints.forEach((pt, i) => {
-    if (pt.isWaypoint) return;
-
-    let anchorDate = startDate;
-    let anchorHour = startHour;
-    let anchorElapsedH = 0;
-    if (fromWP) {
-      for (let j = i - 1; j >= 0; j--) {
-        if (weatherPoints[j]?.isWaypoint) {
-          anchorDate = container.querySelector(`.wt-th-date[data-idx="${j}"] .wt-date-input`)?.value || startDate;
-          anchorHour = parseInt(container.querySelector(`.wt-th-time[data-idx="${j}"] .wt-time-select`)?.value ?? String(startHour));
-          anchorElapsedH = weatherPoints[j]._elapsedH || 0;
-          break;
-        }
-      }
-    }
-
-    const deltaH = (pt._elapsedH || 0) - anchorElapsedH;
-    const { date, hour } = addHoursToDateTime(anchorDate, anchorHour, deltaH);
-    const di = container.querySelector(`.wt-th-date[data-idx="${i}"] .wt-date-input`);
-    const hs = container.querySelector(`.wt-th-time[data-idx="${i}"] .wt-time-select`);
-    if (di) di.value = date;
-    if (hs) hs.value = String(hour);
-  });
-}
-
-/**
- * Enforce non-decreasing time order across waypoint columns only.
- * Interval points are managed by cascadeIntervalTimes() and skipped here.
- * When a waypoint column is earlier than its predecessor, reset it to the
- * predecessor's date+time (the minimum valid state) so the date never
- * jumps unexpectedly.
- */
-function enforceTimeOrdering() {
-  if (!strictLinearMode) return;
-  const container = document.getElementById('weather-table-container');
-  if (!container) return;
-  const N = weatherPoints.length;
-  if (N < 2) return;
-
-  const toMs = (idx) => {
-    const d = container.querySelector(`.wt-th-date[data-idx="${idx}"] .wt-date-input`)?.value || '';
-    const h = parseInt(container.querySelector(`.wt-th-time[data-idx="${idx}"] .wt-time-select`)?.value ?? '0');
-    if (!d) return -Infinity;
-    return new Date(d + 'T00:00:00').getTime() + h * 3600000;
-  };
-
-  const col0Date = container.querySelector('.wt-th-date[data-idx="0"] .wt-date-input')?.value || '';
-  const col0Hour = parseInt(container.querySelector('.wt-th-time[data-idx="0"] .wt-time-select')?.value ?? '0');
-
-  for (let i = 1; i < N; i++) {
-    const pt = weatherPoints[i];
-    if (!pt?.isWaypoint) continue;
-
-    const prevIdx = findAdjacentWaypointIndex(i, -1);
-    if (prevIdx < 0) continue;
-    const prevMs = toMs(prevIdx);
-    const curMs = toMs(i);
-    if (curMs >= prevMs) continue;
-
-    const thDate = container.querySelector(`.wt-th-date[data-idx="${i}"]`);
-    const thTime = container.querySelector(`.wt-th-time[data-idx="${i}"]`);
-    const di = thDate?.querySelector('.wt-date-input');
-    const hs = thTime?.querySelector('.wt-time-select');
-
-    // Violation: try the pace-derived time first (col-0 + _elapsedH).
-    // This keeps the waypoint aligned with the actual route timing.
-    if (col0Date && pt._elapsedH) {
-      const { date: paceDate, hour: paceHour } = addHoursToDateTime(col0Date, col0Hour, pt._elapsedH);
-      const paceMs = new Date(paceDate + 'T00:00:00').getTime() + paceHour * 3600000;
-      if (paceMs >= prevMs) {
-        if (di) di.value = paceDate;
-        if (hs) hs.value = String(paceHour);
-        continue;
-      }
-    }
-
-    // Fallback: pace time itself is too early (waypoints out of order) —
-    // reset to predecessor's date+time as the minimum valid state.
-    const prevDi = container.querySelector(`.wt-th-date[data-idx="${prevIdx}"] .wt-date-input`);
-    const prevHs = container.querySelector(`.wt-th-time[data-idx="${prevIdx}"] .wt-time-select`);
-    if (di && prevDi?.value) di.value = prevDi.value;
-    if (hs && prevHs?.value != null) hs.value = prevHs.value;
-  }
-}
-
-/**
- * Set the `min` attribute on each waypoint date input so the browser's
- * date picker grays out dates that would violate strict linear ordering.
- * No-op when strictLinearMode is off.
- */
-function updateDateConstraints() {
-  if (!strictLinearMode) return;
-  const container = document.getElementById('weather-table-container');
-  if (!container) return;
-  const heads = Array.from(container.querySelectorAll('.wt-th-date'));
-  for (const th of heads) {
-    const i = parseInt(th.dataset.idx, 10);
-    if (!Number.isFinite(i) || i <= 0) continue;
-    const pt = weatherPoints[i];
-    if (!pt?.isWaypoint) continue;
-    const prevIdx = findAdjacentWaypointIndex(i, -1);
-    const prevDi = prevIdx >= 0
-      ? container.querySelector(`.wt-th-date[data-idx="${prevIdx}"] .wt-date-input`)
-      : null;
-    const di = th.querySelector('.wt-date-input');
-    if (di && prevDi?.value) {
-      di.min = prevDi.value;
-      // Sync to open weather card
-      const cardDi = document.querySelector(`.weather-card[data-col-idx="${i}"] .wc-date-input`);
-      if (cardDi) cardDi.min = prevDi.value;
-    }
-  }
-}
-
-/**
- * One-stop sync: cascade interval times → enforce waypoint ordering →
- * cascade again.  The second cascade is needed because enforceTimeOrdering
- * may bump a waypoint to the next day, leaving the interval points that come
- * after it showing stale (pre-bump) times.
- */
-function updateWeatherTimeAdjustButtons() {
-  const container = document.getElementById('weather-table-container');
-  if (!container) return;
-
-  weatherPoints.forEach((pt, i) => {
-    const locked = !pt?.isWaypoint;
-    const thDate = container.querySelector(`.wt-th-date[data-idx="${i}"]`);
-    const thTime = container.querySelector(`.wt-th-time[data-idx="${i}"]`);
-    if (!thDate || !thTime) return;
-
-    let canMinusDay = !locked;
-    const canPlus = !locked;
-
-    if (strictLinearMode && !locked && i > 0) {
-      const prevIdx = findAdjacentWaypointIndex(i, -1);
-      const prevTh = prevIdx >= 0 ? getWeatherDateHead(container, prevIdx) : null;
-      const curMs = colToMs(thDate);
-      const prevMs = prevTh ? colToMs(prevTh) : -Infinity;
-      canMinusDay = curMs - 86400000 >= prevMs;
-    }
-
-    const dayMinus = thDate.querySelector('.wt-adj-day-minus');
-    const dayPlus = thDate.querySelector('.wt-adj-day-plus');
-    const hourMinus = thTime.querySelector('.wt-adj-hour-minus');
-    const hourPlus = thTime.querySelector('.wt-adj-hour-plus');
-
-    if (dayMinus) dayMinus.disabled = !canMinusDay;
-    if (dayPlus) dayPlus.disabled = !canPlus;
-    if (hourMinus) hourMinus.disabled = locked;
-    if (hourPlus) hourPlus.disabled = !canPlus;
-  });
-  refreshWeatherDateDisplays(container);
-}
-
-function syncIntervalTimes() {
-  cascadeIntervalTimes();
-  enforceTimeOrdering();
-  cascadeIntervalTimes();
-  enforceTimeOrdering(); // re-check: cascade may have exposed new violations
-}
-
-/**
- * Like syncIntervalTimes but always anchors intervals from the preceding
- * waypoint, regardless of perSegmentMode.  Used when the user manually
- * edits a waypoint's date/time so that downstream interval points always
- * follow the edited waypoint.
- */
-function syncIntervalTimesFromWP() {
-  cascadeIntervalTimes(true);
-  enforceTimeOrdering();
-  cascadeIntervalTimes(true);
-  enforceTimeOrdering(); // re-check: cascade may have exposed new violations
-}
-
-function syncPaceWeatherTimes(anchorIdx = null) {
-  const container = document.getElementById('weather-table-container');
-  let anchorEntry = null;
-  if (container && anchorIdx != null && weatherPoints[anchorIdx]?.isWaypoint) {
-    anchorEntry = {
-      date: container.querySelector(`.wt-th-date[data-idx="${anchorIdx}"] .wt-date-input`)?.value || '',
-      hour: container.querySelector(`.wt-th-time[data-idx="${anchorIdx}"] .wt-time-select`)?.value ?? '8',
-    };
-  }
-
-  cascadeWeatherTimes();
-  if (anchorEntry?.date) {
-    const di = container.querySelector(`.wt-th-date[data-idx="${anchorIdx}"] .wt-date-input`);
-    const hs = container.querySelector(`.wt-th-time[data-idx="${anchorIdx}"] .wt-time-select`);
-    if (di) di.value = anchorEntry.date;
-    if (hs) hs.value = String(anchorEntry.hour);
-  }
-  enforceTimeOrdering();
-  saveWeatherSettings();
-  cascadeWeatherTimes();
-  if (anchorEntry?.date) {
-    const di = container.querySelector(`.wt-th-date[data-idx="${anchorIdx}"] .wt-date-input`);
-    const hs = container.querySelector(`.wt-th-time[data-idx="${anchorIdx}"] .wt-time-select`);
-    if (di) di.value = anchorEntry.date;
-    if (hs) hs.value = String(anchorEntry.hour);
-  }
-  enforceTimeOrdering();
-}
+// (Pace / Speed Interval functions moved to src/app/paceController.js)
 
 // =========== Export / Import (GPX / KML) ===========
 
@@ -6024,10 +5458,7 @@ btnExportConfirm?.addEventListener('click', async () => {
   }
 });
 
-// =========== Favorites ===========
-
-const favoritesReplaceModal = document.getElementById('favorites-replace-modal');
-let favoriteExportRequestSeq = 0;
+// =========== Favorites (extracted to src/app/favoritesController.js) ===========
 
 function _escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => (
@@ -6035,551 +5466,115 @@ function _escapeHtml(s) {
   ));
 }
 
-const ROUTE_LIBRARY_ACTION_ICONS = Object.freeze({
-  load: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M10 17l5-5-5-5v4H3v2h12v4l-5 0zM19 3h-8v2h8v14h-8v2h8c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" fill="currentColor"/></svg>',
-  terrain: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M21 5v14H3V5h18zm-2 2H5v3h14V7zm0 5H5v5h14v-5z" fill="currentColor" opacity="0.7"/><path d="M7 10l2-3h6l2 3-5 4-5-4z" fill="currentColor" opacity="0.9"/></svg>',
-  export: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" fill="currentColor"/></svg>',
-  delete: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM8 9h8v10H8V9zm7.5-5l-1-1h-5l-1 1H5v2h14V4h-3.5z" fill="currentColor"/></svg>',
+const favoritesController = createFavoritesController({
+  FAVORITES_MAX,
+  get LS_CUSTOM_NAMES_KEY() { return LS_CUSTOM_NAMES_KEY; },
+  LS_FAVORITES_KEY,
+  LS_OLOOP_KEY,
+  LS_PACE_PARAMS_KEY,
+  LS_PACE_UNIT_KEY,
+  LS_PER_SEGMENT_KEY,
+  LS_ROUNDTRIP_KEY,
+  LS_ROUTE_MODE_KEY,
+  LS_SEGMENT_KEY,
+  LS_SPEED_ACTIVITY_KEY,
+  LS_SPEED_MODE_KEY,
+  LS_STRICT_LINEAR_KEY,
+  get WEATHER_ROWS() { return WEATHER_ROWS; },
+  _captureSnapshot,
+  _escapeHtml,
+  _geocodeKey,
+  _updateHistoryButtons,
+  get _wcStates() { return _wcStates; },
+  get _wcTiledAutoOpenedCols() { return _wcTiledAutoOpenedCols; },
+  get _wcTiledMode() { return _wcTiledMode; },
+  set _wcTiledMode(v) { _wcTiledMode = v; },
+  get allAlternatives() { return allAlternatives; },
+  set allAlternatives(v) { allAlternatives = v; },
+  applySettingsFromStorage,
+  buildDefaultRouteName,
+  clearImportedTrackSession,
+  clearTerrainCacheEntry,
+  get currentRouteCoords() { return currentRouteCoords; },
+  defaultActivityForRouteMode,
+  elevationProfile,
+  get favorites() { return favorites; },
+  set favorites(v) { favorites = v; },
+  getEffectiveName,
+  getSavedWeatherCellValue,
+  getSavedWeatherCells,
+  history,
+  get importedIntermediatePoints() { return importedIntermediatePoints; },
+  set importedIntermediatePoints(v) { importedIntermediatePoints = v; },
+  get importedTrackMode() { return importedTrackMode; },
+  set importedTrackMode(v) { importedTrackMode = v; },
+  get importedWaypointMeta() { return importedWaypointMeta; },
+  set importedWaypointMeta(v) { importedWaypointMeta = v; },
+  get isProcessing() { return isProcessing; },
+  isRouteWeatherBusy,
+  kmhToDisplay,
+  get lastWaypoints() { return lastWaypoints; },
+  set lastWaypoints(v) { lastWaypoints = v; },
+  mapManager,
+  normalizeSpeedActivity,
+  get oLoopMode() { return oLoopMode; },
+  openExportModal,
+  openRouteLibrary: (...args) => openRouteLibrary(...args),
+  openTerrainViewer: (...args) => openTerrainViewer(...args),
+  get paceParams() { return paceParams; },
+  get paceUnit() { return paceUnit; },
+  get pendingNewWaypointIndex() { return pendingNewWaypointIndex; },
+  set pendingNewWaypointIndex(v) { pendingNewWaypointIndex = v; },
+  get pendingUpdate() { return pendingUpdate; },
+  get perSegmentMode() { return perSegmentMode; },
+  get roundTripMode() { return roundTripMode; },
+  routeEngine,
+  get segmentIntervalKm() { return segmentIntervalKm; },
+  setCurrentRouteData,
+  showNotification,
+  get skipAutoGeocode() { return skipAutoGeocode; },
+  set skipAutoGeocode(v) { skipAutoGeocode = v; },
+  get speedActivity() { return speedActivity; },
+  get speedIntervalMode() { return speedIntervalMode; },
+  get strictLinearMode() { return strictLinearMode; },
+  syncPaceActivityApplicabilityUi,
+  syncPaceCalibrationUI,
+  syncTrackModeUI: (...args) => syncTrackModeUI(...args),
+  terrainViewerController,
+  terrainViewStates,
+  update3dButtonBadge: (...args) => update3dButtonBadge(...args),
+  updateExportPlanSummary,
+  updateFlatPlaceholder,
+  get waypointCumDistM() { return waypointCumDistM; },
+  set waypointCumDistM(v) { waypointCumDistM = v; },
+  get waypointCustomNames() { return waypointCustomNames; },
+  get waypointGradColors() { return waypointGradColors; },
+  set waypointGradColors(v) { waypointGradColors = v; },
+  get weatherPoints() { return weatherPoints; },
+  set weatherPoints(v) { weatherPoints = v; },
+  onWaypointsChanged,
 });
+const {
+  captureFavorite,
+  closeReplaceModal,
+  deleteFavorite,
+  exportFavorite,
+  favoriteAlreadyLoaded,
+  findSavedCurrentRoute,
+  handleAddFavorite,
+  loadFavorite,
+  open3dForFavorite,
+  openReplaceFlow,
+  persistFavorites,
+  renderFavoritesContainer,
+  renderFavoritesList,
+  routeDistanceForLibrary,
+  routeLibraryActionButton,
+  updateRouteLibraryCurrent,
+  waitForFavoriteRouteReady,
+  waypointsMatch,
+} = favoritesController;
 
-function routeLibraryActionButton({ action, id, label, icon, className = '' }) {
-  const safeId = _escapeHtml(id);
-  const safeLabel = _escapeHtml(label);
-  return `<button type="button" class="btn-secondary route-library-mini-btn route-library-icon-action ${className}" data-favorite-${action}="${safeId}" title="${safeLabel}" aria-label="${safeLabel}">${ROUTE_LIBRARY_ACTION_ICONS[icon]}</button>`;
-}
-
-const ROUTE_MODE_LABELS = {
-  walking: '步行',
-  hiking: '山徑',
-  cycling: '自行車',
-  motorcycle: '機車',
-  driving: '駕車',
-};
-
-const SPEED_ACTIVITY_LABELS = {
-  walking: '步行',
-  hiking: '健行',
-  'trail-run': '越野跑',
-  running: '跑步',
-  cycling: '自行車',
-  motorcycle: '機車',
-  driving: '駕車',
-};
-
-function routeDistanceForLibrary() {
-  if (elevationProfile?.distances?.length > 0) {
-    return elevationProfile.distances[elevationProfile.distances.length - 1] || 0;
-  }
-  let total = 0;
-  for (let i = 1; i < currentRouteCoords.length; i++) {
-    total += haversineDistance(currentRouteCoords[i - 1], currentRouteCoords[i]);
-  }
-  return total;
-}
-
-function waypointsMatch(a = [], b = []) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-  return a.every((wp, idx) => (
-    Math.abs((wp?.[0] ?? NaN) - (b[idx]?.[0] ?? NaN)) < 1e-6
-    && Math.abs((wp?.[1] ?? NaN) - (b[idx]?.[1] ?? NaN)) < 1e-6
-  ));
-}
-
-function findSavedCurrentRoute() {
-  if (mapManager.waypoints.length < 2) return null;
-  return favorites.find((fav) => waypointsMatch(fav.waypoints, mapManager.waypoints)) || null;
-}
-
-function updateRouteLibraryCurrent() {
-  const nameEl = document.getElementById('route-library-current-name');
-  const metaEl = document.getElementById('route-library-current-meta');
-  const stateEl = document.getElementById('route-library-current-state');
-  const saveButtons = [
-    document.getElementById('btn-favorite-add'),
-    document.getElementById('btn-favorite-quick'),
-  ].filter(Boolean);
-  const exportButton = document.getElementById('btn-export-gpx');
-  const hasRoute = mapManager.waypoints.length >= 2 || currentRouteCoords.length >= 2;
-  const canSaveRoute = mapManager.waypoints.length >= 2;
-  const saved = findSavedCurrentRoute();
-
-  if (nameEl) nameEl.textContent = hasRoute ? (buildDefaultRouteName() || '目前路線') : '目前路線';
-  if (metaEl) {
-    if (!hasRoute) {
-      metaEl.textContent = '尚未建立路線';
-    } else {
-      const wpCount = mapManager.waypoints.length;
-      const distance = routeDistanceForLibrary();
-      const routeLabel = ROUTE_MODE_LABELS[routeEngine.mode] || routeEngine.mode || '路線';
-      const activityLabel = SPEED_ACTIVITY_LABELS[speedActivity] || speedActivity || '配速';
-      metaEl.textContent = `${wpCount} 航點 · ${formatDistance(distance)} · ${routeLabel}/${activityLabel}`;
-    }
-  }
-  if (stateEl) {
-    stateEl.textContent = hasRoute ? (saved ? '已保存' : '未保存') : '空白';
-    stateEl.classList.toggle('saved', !!saved);
-  }
-  saveButtons.forEach((btn) => {
-    btn.disabled = !canSaveRoute;
-    btn.title = canSaveRoute ? (saved ? '已加入最愛' : '加到最愛') : '至少需 2 個航點才能加到最愛';
-  });
-  if (exportButton) exportButton.disabled = !hasRoute;
-  // 3D terrain is favourite-only; keep the toolbar badge in sync with save state.
-  if (typeof update3dButtonBadge === 'function') update3dButtonBadge();
-}
-
-function persistFavorites() {
-  try { localStorage.setItem(LS_FAVORITES_KEY, JSON.stringify(favorites)); } catch (_) { }
-}
-
-function captureFavorite(name) {
-  const wps = mapManager.waypoints.map(([a, b]) => [a, b]);
-
-  const customNames = {};
-  wps.forEach(([la, ln]) => {
-    const k = _geocodeKey(la, ln);
-    const eff = getEffectiveName(la, ln);
-    if (eff) customNames[k] = eff;
-  });
-
-  const weather = wps.map(() => ({ date: null, time: null, weather: {} }));
-  if (Array.isArray(weatherPoints)) {
-    weatherPoints.forEach((pt, colIdx) => {
-      if (!pt?.isWaypoint || pt.isReturn || pt.wpIndex == null) return;
-      const wpIdx = pt.wpIndex;
-      if (wpIdx < 0 || wpIdx >= weather.length) return;
-      const di = document.querySelector(`.wt-th-date[data-idx="${colIdx}"] .wt-date-input`);
-      const ts = document.querySelector(`.wt-th-time[data-idx="${colIdx}"] .wt-time-select`);
-      if (di?.value) weather[wpIdx].date = di.value;
-      if (ts?.value) weather[wpIdx].time = `${String(ts.value).padStart(2, '0')}:00`;
-
-      const cellMap = getSavedWeatherCells(pt);
-      if (cellMap) {
-        const labelled = {};
-        WEATHER_ROWS.forEach(r => {
-          const v = getSavedWeatherCellValue(cellMap, r.key);
-          if (v && v !== '—') labelled[r.label] = v;
-        });
-        if (Object.keys(labelled).length) weather[wpIdx].weather = labelled;
-      }
-    });
-  }
-
-  return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: name || buildDefaultRouteName() || '未命名路線',
-    savedAt: Date.now(),
-    waypoints: wps,
-    customNames,
-    weather,
-    settings: {
-      routeMode: routeEngine.mode,
-      roundTripMode,
-      oLoopMode,
-      speedIntervalMode,
-      speedActivity,
-      paceParams: JSON.parse(JSON.stringify(paceParams)),
-      paceUnit,
-      segmentIntervalKm,
-      perSegmentMode,
-      strictLinearMode,
-    },
-  };
-}
-
-// applySettingsFromStorage() covers most UI sync; this handles the rest:
-// nav-mode radios, speed-activity/pace-unit selects, pace-params form inputs,
-// segment-interval input, pace-params panel visibility.
-function _syncExtraSettingsUI() {
-  const navVal = roundTripMode ? 'roundtrip' : (oLoopMode ? 'oloop' : 'single');
-  const navRadio = document.getElementById(`nav-mode-${navVal}`);
-  if (navRadio) navRadio.checked = true;
-
-  const speedActivityEl = document.getElementById('speed-activity-select');
-  if (speedActivityEl) speedActivityEl.value = speedActivity;
-
-  const puSel = document.getElementById('pace-unit-select');
-  if (puSel) puSel.value = paceUnit;
-
-  const segEl = document.getElementById('segment-interval-input');
-  if (segEl && segmentIntervalKm > 0) segEl.value = String(segmentIntervalKm);
-
-  const paceFlat = document.getElementById('pace-flat-input');
-  const paceBody = document.getElementById('pace-body-weight');
-  const pacePack = document.getElementById('pace-pack-weight');
-  const paceFatigue = document.getElementById('pace-fatigue-level');
-  const paceRestE = document.getElementById('pace-rest-every');
-  const paceRestM = document.getElementById('pace-rest-minutes');
-  if (paceFlat) {
-    const kmh = paceParams.flatPaceKmH;
-    paceFlat.value = (kmh != null && typeof kmhToDisplay === 'function')
-      ? String(kmhToDisplay(kmh)) : '';
-  }
-  if (paceBody) paceBody.value = paceParams.bodyWeightKg ?? 70;
-  if (pacePack) pacePack.value = paceParams.packWeightKg ?? 0;
-  if (paceFatigue) paceFatigue.value = paceParams.fatigueLevel ?? 'general';
-  if (paceRestE) paceRestE.value = paceParams.restEveryH ?? 1.0;
-  if (paceRestM) paceRestM.value = paceParams.restMinutes ?? 10;
-
-  const paceParamsPanel = document.getElementById('pace-params-panel');
-  if (paceParamsPanel) paceParamsPanel.style.display = (speedIntervalMode || segmentIntervalKm > 0) ? '' : 'none';
-
-  if (typeof updateFlatPlaceholder === 'function') updateFlatPlaceholder();
-  if (typeof syncPaceActivityApplicabilityUi === 'function') syncPaceActivityApplicabilityUi();
-  if (typeof syncPaceCalibrationUI === 'function') syncPaceCalibrationUI();
-}
-
-// True when a favourite is already the live route with all route-/pace-affecting
-// settings unchanged, so (re)loading it would needlessly re-plan the route and
-// re-fetch weather/圖資 for no visible change. Custom names alone don't count —
-// they don't trigger a network refetch. Used to skip redundant reloads when the
-// user re-selects the route that's already showing without editing any params.
-function favoriteAlreadyLoaded(fav) {
-  if (!fav || importedTrackMode) return false;
-  if (!waypointsMatch(fav.waypoints, mapManager.waypoints)) return false;
-  if (currentRouteCoords.length < 2) return false;
-  const s = fav.settings || {};
-  const rtMode = !!s.roundTripMode;
-  const oLoop = rtMode ? false : !!s.oLoopMode;
-  if ((s.routeMode || 'hiking') !== routeEngine.mode) return false;
-  if (rtMode !== roundTripMode) return false;
-  if (oLoop !== oLoopMode) return false;
-  if (!!s.speedIntervalMode !== speedIntervalMode) return false;
-  const favActivity = normalizeSpeedActivity(s.speedActivity || defaultActivityForRouteMode(s.routeMode || 'hiking'));
-  if (favActivity !== speedActivity) return false;
-  if ((s.paceUnit || 'kmh') !== paceUnit) return false;
-  if ((Number(s.segmentIntervalKm) || 0) !== (Number(segmentIntervalKm) || 0)) return false;
-  if (!!s.perSegmentMode !== perSegmentMode) return false;
-  if ((s.strictLinearMode !== false) !== strictLinearMode) return false;
-  const favPace = JSON.stringify({ ...DEFAULT_PACE_PARAMS, ...(s.paceParams || {}) });
-  if (favPace !== JSON.stringify({ ...DEFAULT_PACE_PARAMS, ...paceParams })) return false;
-  return true;
-}
-
-function loadFavorite(fav) {
-  if (!fav || !Array.isArray(fav.waypoints) || fav.waypoints.length < 2) {
-    showNotification('最愛路線資料無效', 'error');
-    return;
-  }
-  // Nothing to reload: the route is already on screen with identical settings, so
-  // keep the existing route/weather/圖資 instead of re-planning and re-fetching.
-  if (favoriteAlreadyLoaded(fav)) {
-    updateRouteLibraryCurrent();
-    showNotification(`「${fav.name}」已是目前路線`, 'info', 1500);
-    return;
-  }
-  history.suppressed = true;
-  try {
-    const s = fav.settings || {};
-    const rtMode = !!s.roundTripMode;
-    let oLoop = !!s.oLoopMode;
-    if (rtMode && oLoop) oLoop = false;
-    localStorage.setItem(LS_ROUTE_MODE_KEY, s.routeMode || 'hiking');
-    localStorage.setItem(LS_ROUNDTRIP_KEY, rtMode ? '1' : '0');
-    localStorage.setItem(LS_OLOOP_KEY, oLoop ? '1' : '0');
-    localStorage.setItem(LS_SPEED_MODE_KEY, s.speedIntervalMode ? '1' : '0');
-    localStorage.setItem(LS_SPEED_ACTIVITY_KEY, normalizeSpeedActivity(s.speedActivity || defaultActivityForRouteMode(s.routeMode || 'hiking')));
-    const mergedPace = { ...DEFAULT_PACE_PARAMS, ...(s.paceParams || {}) };
-    localStorage.setItem(LS_PACE_PARAMS_KEY, JSON.stringify(mergedPace));
-    localStorage.setItem(LS_PACE_UNIT_KEY, s.paceUnit || 'kmh');
-    localStorage.setItem(LS_SEGMENT_KEY, String(Number(s.segmentIntervalKm) || 0));
-    localStorage.setItem(LS_PER_SEGMENT_KEY, s.perSegmentMode ? '1' : '0');
-    localStorage.setItem(LS_STRICT_LINEAR_KEY, s.strictLinearMode !== false ? '1' : '0');
-
-    applySettingsFromStorage();
-    _syncExtraSettingsUI();
-
-    Object.keys(waypointCustomNames).forEach(k => delete waypointCustomNames[k]);
-    Object.assign(waypointCustomNames, fav.customNames || {});
-    try { localStorage.setItem(LS_CUSTOM_NAMES_KEY, JSON.stringify(waypointCustomNames)); } catch (_) { }
-
-    if (fav.weather && fav.weather.some(w => w && (w.date || w.time || Object.keys(w.weather || {}).length))) {
-      window._pendingGpxDates = fav.weather;
-    } else {
-      delete window._pendingGpxDates;
-    }
-
-    importedTrackMode = false;
-    importedIntermediatePoints = [];
-    importedWaypointMeta = [];
-    clearImportedTrackSession();
-    if (typeof syncTrackModeUI === 'function') syncTrackModeUI();
-    _wcStates.clear();
-    _wcTiledMode = false;
-    _wcTiledAutoOpenedCols.clear();
-    mapManager.setWeatherCardTiledMode(false);
-    mapManager.closeWeatherPopup();
-    mapManager.clearIntermediateMarkers();
-
-    // Reset stale derived state so updateWaypointList / renderWeatherPanel
-    // don't pick up the previous route's labels, distances, or colors
-    // before debouncedCalculateRoute repopulates them.
-    weatherPoints = [];
-    waypointCumDistM = [];
-    waypointGradColors = [];
-    setCurrentRouteData([], []);
-    allAlternatives = [];
-    lastWaypoints = [];
-    pendingNewWaypointIndex = null;
-
-    const cb = mapManager.onWaypointChange;
-    mapManager.onWaypointChange = () => { };
-    try {
-      mapManager.clearWaypoints();
-      fav.waypoints.forEach(([lat, lng]) => mapManager.addWaypoint(lat, lng));
-    } finally {
-      mapManager.onWaypointChange = cb;
-    }
-  } finally {
-    history.suppressed = false;
-  }
-  history.current = _captureSnapshot();
-  skipAutoGeocode = true;
-  try { onWaypointsChanged(mapManager.waypoints); }
-  finally { skipAutoGeocode = false; }
-  mapManager.fitToRoute();
-  _updateHistoryButtons();
-  updateRouteLibraryCurrent();
-  showNotification(`已載入「${fav.name}」`, 'success');
-}
-
-function deleteFavorite(id) {
-  favoriteExportRequestSeq += 1;
-  const n = favorites.length;
-  favorites = favorites.filter(f => f.id !== id);
-  if (favorites.length !== n) {
-    clearTerrainCacheEntry(`fav:${id}`);
-    delete terrainViewStates[`fav:${id}`];
-    if (terrainViewerController.getTerrainActiveRouteKey() === `fav:${id}`) {
-      terrainViewerController.setTerrainActiveRouteKey(null);
-      terrainViewerController.setTerrainActiveCacheKey(null);
-    }
-    persistFavorites();
-    renderFavoritesList();
-    showNotification('已從最愛移除', 'info', 1200);
-  }
-}
-
-function waitForFavoriteRouteReady(fav, requestId, timeoutMs = 30000) {
-  return new Promise((resolve) => {
-    const startedAt = Date.now();
-    let sawRoutePlanning = isProcessing || isRouteWeatherBusy();
-
-    const check = () => {
-      if (requestId !== favoriteExportRequestSeq) {
-        resolve(false);
-        return;
-      }
-
-      const currentMatchesFavorite = waypointsMatch(fav?.waypoints, mapManager.waypoints);
-      sawRoutePlanning ||= isProcessing || isRouteWeatherBusy();
-
-      if (currentMatchesFavorite && currentRouteCoords.length >= 2 && !isProcessing && !isRouteWeatherBusy()) {
-        resolve(true);
-        return;
-      }
-
-      if (
-        sawRoutePlanning
-        && currentMatchesFavorite
-        && !isProcessing
-        && !isRouteWeatherBusy()
-        && !pendingUpdate
-        && currentRouteCoords.length < 2
-      ) {
-        resolve(false);
-        return;
-      }
-
-      if (Date.now() - startedAt >= timeoutMs) {
-        resolve(false);
-        return;
-      }
-
-      setTimeout(check, 250);
-    };
-
-    check();
-  });
-}
-
-async function exportFavorite(fav) {
-  if (!fav || !Array.isArray(fav.waypoints) || fav.waypoints.length < 2) {
-    showNotification('最愛路線資料無效', 'error');
-    return;
-  }
-
-  const requestId = ++favoriteExportRequestSeq;
-  loadFavorite(fav);
-  const ready = await waitForFavoriteRouteReady(fav, requestId);
-  if (requestId !== favoriteExportRequestSeq) return;
-
-  if (!ready) {
-    showNotification('找不到合適路徑', 'warning');
-    return;
-  }
-
-  openExportModal();
-  const nameInput = document.getElementById('export-filename-input');
-  if (nameInput && fav.name) {
-    nameInput.value = fav.name;
-    updateExportPlanSummary();
-  }
-}
-
-// Build (or reuse the cached) 3D terrain for a favourite. Loads the favourite's
-// route first if it isn't already the current one, then opens the viewer keyed
-// to the favourite id so its elevation grid is cached for next time.
-async function open3dForFavorite(fav) {
-  if (!fav || !Array.isArray(fav.waypoints) || fav.waypoints.length < 2) {
-    showNotification('最愛路線資料無效', 'error');
-    return;
-  }
-
-  const alreadyCurrent = waypointsMatch(fav.waypoints, mapManager.waypoints)
-    && currentRouteCoords.length >= 2;
-
-  if (!alreadyCurrent) {
-    const requestId = ++favoriteExportRequestSeq;
-    loadFavorite(fav);
-    const ready = await waitForFavoriteRouteReady(fav, requestId);
-    if (requestId !== favoriteExportRequestSeq) return;
-    if (!ready) {
-      showNotification('找不到合適路徑', 'warning');
-      return;
-    }
-  }
-
-  terrainViewerController.setTerrainActiveRouteKey(`fav:${fav.id}`);
-  terrainViewerController.setTerrainCurrentRouteSnapshot(null);
-  await openTerrainViewer(`fav:${fav.id}`);
-}
-
-function closeReplaceModal() {
-  if (!favoritesReplaceModal) return;
-  favoritesReplaceModal.classList.add('hidden');
-}
-
-function renderFavoritesContainer(container) {
-  if (!container) return;
-  if (favorites.length === 0) {
-    container.innerHTML = '<div class="route-library-empty">尚未加入最愛</div>';
-    return;
-  }
-  container.innerHTML = favorites.map(f => {
-    const count = Array.isArray(f.waypoints) ? f.waypoints.length : 0;
-    const dateStr = new Date(f.savedAt || Date.now()).toLocaleString(getLanguage(), {
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    });
-    return `
-      <div class="favorite-item" data-id="${_escapeHtml(f.id)}" role="button" tabindex="0">
-        <div class="fav-info">
-          <div class="fav-name">${_escapeHtml(f.name || '未命名路線')}</div>
-          <div class="fav-meta">${count} 個航點 · ${_escapeHtml(dateStr)}</div>
-        </div>
-        <div class="route-library-inline-actions">
-          ${routeLibraryActionButton({ action: 'load', id: f.id, label: '載入', icon: 'load' })}
-          ${routeLibraryActionButton({ action: 'terrain', id: f.id, label: '3D 地形', icon: 'terrain' })}
-          ${routeLibraryActionButton({ action: 'export', id: f.id, label: '匯出', icon: 'export' })}
-          ${routeLibraryActionButton({ action: 'delete', id: f.id, label: '刪除', icon: 'delete', className: 'danger' })}
-        </div>
-      </div>`;
-  }).join('');
-  _bindFavoriteItemInteractions(container);
-}
-
-function renderFavoritesList() {
-  renderFavoritesContainer(document.getElementById('route-library-list'));
-  updateRouteLibraryCurrent();
-}
-
-function _bindFavoriteItemInteractions(container) {
-  container.querySelectorAll('[data-favorite-load]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      favoriteExportRequestSeq += 1;
-      const fav = favorites.find(f => f.id === btn.dataset.favoriteLoad);
-      if (fav) loadFavorite(fav);
-    });
-  });
-  container.querySelectorAll('[data-favorite-terrain]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const fav = favorites.find(f => f.id === btn.dataset.favoriteTerrain);
-      if (fav) open3dForFavorite(fav);
-    });
-  });
-  container.querySelectorAll('[data-favorite-export]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const fav = favorites.find(f => f.id === btn.dataset.favoriteExport);
-      if (fav) exportFavorite(fav);
-    });
-  });
-  container.querySelectorAll('[data-favorite-delete]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (btn.dataset.favoriteDelete) deleteFavorite(btn.dataset.favoriteDelete);
-    });
-  });
-  container.querySelectorAll('.favorite-item').forEach(item => {
-    item.addEventListener('click', (e) => {
-      if (e.target.closest('button')) return;
-      favoriteExportRequestSeq += 1;
-      const fav = favorites.find(f => f.id === item.dataset.id);
-      if (fav) loadFavorite(fav);
-    });
-    item.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();
-      favoriteExportRequestSeq += 1;
-      const fav = favorites.find(f => f.id === item.dataset.id);
-      if (fav) loadFavorite(fav);
-    });
-  });
-}
-
-function handleAddFavorite() {
-  if (mapManager.waypoints.length < 2) {
-    showNotification('至少需 2 個航點才能加入最愛', 'warning');
-    return;
-  }
-  const name = buildDefaultRouteName() || null;
-  if (favorites.length >= FAVORITES_MAX) {
-    openReplaceFlow(name);
-    return;
-  }
-  favorites.unshift(captureFavorite(name));
-  persistFavorites();
-  renderFavoritesList();
-  openRouteLibrary('saved');
-  showNotification('已加到最愛', 'success');
-}
-
-function openReplaceFlow(pendingName) {
-  if (!favoritesReplaceModal) return;
-  const pending = captureFavorite(pendingName);
-  const list = document.getElementById('favorites-replace-list');
-  if (!list) return;
-  list.innerHTML = favorites.map(f => `
-    <button class="btn-secondary replace-target" data-id="${_escapeHtml(f.id)}">
-      <div class="replace-target-name">取代「${_escapeHtml(f.name || '未命名路線')}」</div>
-      <div class="replace-target-meta">${_escapeHtml(new Date(f.savedAt).toLocaleString(getLanguage()))}</div>
-    </button>`).join('');
-  list.querySelectorAll('.replace-target').forEach(btn => btn.addEventListener('click', (e) => {
-    const id = e.currentTarget.dataset.id;
-    clearTerrainCacheEntry(`fav:${id}`);
-    favorites = favorites.map(f => f.id === id ? pending : f);
-    persistFavorites();
-    renderFavoritesList();
-    closeReplaceModal();
-    showNotification('已取代最愛路線', 'success');
-  }));
-  favoritesReplaceModal.classList.remove('hidden');
-}
-
-document.getElementById('btn-favorite-add')?.addEventListener('click', handleAddFavorite);
-document.getElementById('btn-favorites-replace-cancel')?.addEventListener('click', closeReplaceModal);
 document.getElementById('btn-pace-reset')?.addEventListener('click', resetPaceToAnchor);
 
 /**
@@ -10579,6 +9574,7 @@ async function fetchAllWeatherData(options = {}) {
       fetchBtn.innerHTML = `<svg class="wt-ctrl-fetch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z" fill="currentColor"/></svg><span>更新天氣</span>`;
     }
     if (wasCancelled) return;
+    syncCatchmentBasins();
     // Honest completion: don't claim success while some points are still "?".
     // Those badges stay clickable to retry that single point on demand.
     if (remainingFailures > 0) {
@@ -10679,7 +9675,7 @@ const weatherCardController = createWeatherCardController({
   _wcTiledAutoOpenedCols,
   get _wcTiledMode() { return _wcTiledMode; },
   set _wcTiledMode(v) { _wcTiledMode = v; },
-  _weatherPointGradColor,
+  _weatherPointGradColor: (...args) => _weatherPointGradColor(...args),
   beginRouteWeatherBusyTask,
   hasActiveLongComputeTask,
   showLongComputeBusyNotice,
@@ -10702,7 +9698,7 @@ const weatherCardController = createWeatherCardController({
   get cursorCatchmentView() { return cursorCatchmentView; },
   set cursorCatchmentView(v) { cursorCatchmentView = v; },
   exportModal,
-  favoritesReplaceModal,
+  favoritesReplaceModal: document.getElementById('favorites-replace-modal'),
   formatArea,
   getBottomPanelView,
   getCatchmentCacheHit,
@@ -10723,7 +9719,7 @@ const weatherCardController = createWeatherCardController({
   hasSavedWeatherCellField,
   hasWeatherDataDetailInfo,
   hasWeatherTableDetailInfo,
-  highlightPoint,
+  highlightPoint: (...args) => highlightPoint(...args),
   get isMapSearchBarOpen() { return isMapSearchBarOpen; },
   isPointFlat,
   isPointIconVisible,
@@ -10739,7 +9735,7 @@ const weatherCardController = createWeatherCardController({
   registerPausableLoad,
   rememberWeatherCacheHitForPoint,
   saveCatchmentCells,
-  scheduleWeatherCardCenter,
+  scheduleWeatherCardCenter: (...args) => scheduleWeatherCardCenter(...args),
   setCatchmentCacheData,
   setWeatherCacheData,
   shiftWaypointTime,
@@ -10787,377 +9783,40 @@ const {
   syncWeatherCardTiledModeState,
 } = weatherCardController;
 
-// =========== Elevation Markers ===========
-
-/**
- * Gradient color for a weather-table point, matching the map polyline:
- *   - return-leg points → red→purple→blue across return cum range
- *   - outbound points (when a return exists) → teal→red across outbound max
- *   - no-return modes → legacy (round-trip folds; straight line linear)
- */
-function _weatherPointGradColor(pt) {
-  if (!pt) return interpolateRouteColor(0);
-
-  const fwdPts = weatherPoints.filter(p => !p.isReturn && typeof p._cum === 'number');
-  const outboundMax = fwdPts.length ? Math.max(...fwdPts.map(p => p._cum)) : 0;
-  const allPts = weatherPoints.filter(p => typeof p._cum === 'number');
-  const totalMax = allPts.length ? Math.max(...allPts.map(p => p._cum)) : 0;
-
-  if (pt.isReturn) {
-    const tRet = (totalMax > outboundMax)
-      ? Math.max(0, Math.min(1, ((pt._cum ?? outboundMax) - outboundMax) / (totalMax - outboundMax)))
-      : 0;
-    return interpolateReturnColor(tRet);
-  }
-
-  // Outbound or non-split route
-  const t = outboundMax > 0
-    ? Math.max(0, Math.min(1, (pt._cum ?? 0) / outboundMax))
-    : 0;
-
-  if (roundTripMode && !pt.isReturn && !weatherPoints.some(p => p.isReturn)) {
-    // Basic round-trip fold fallback (when no explicit return points exist yet)
-    const xFrac = totalMax > 0 ? (pt._cum ?? 0) / totalMax : 0;
-    const tFold = 1 - Math.abs(2 * xFrac - 1);
-    return interpolateRouteColor(tFold);
-  }
-
-  return interpolateRouteColor(t);
-}
-
-function highlightWeatherColumn(colIdx) {
-  const container = document.getElementById('weather-table-container');
-  if (!container) return;
-
-  container.querySelectorAll('.wt-col-highlight')
-    .forEach(el => {
-      el.classList.remove('wt-col-highlight');
-      el.style.removeProperty('background-color');
-    });
-
-  const pt = weatherPoints[colIdx];
-  let bgStr = '';
-  if (pt) {
-    const base = _weatherPointGradColor(pt);
-    bgStr = base.replace('rgb', 'rgba').replace(')', ', 0.15)');
-  }
-
-  const cols = container.querySelectorAll(`[data-idx="${colIdx}"], [data-col="${colIdx}"]`);
-  cols.forEach(el => {
-    el.classList.add('wt-col-highlight');
-    if (bgStr) el.style.setProperty('background-color', bgStr, 'important');
-  });
-}
-
-function centerWeatherColumn(colIdx, behavior = 'smooth') {
-  const container = document.getElementById('weather-table-container');
-  if (!container) return;
-
-  const scroller = container.closest('.bp-weather-scroll') || container.parentElement;
-  if (!scroller) return;
-
-  const th = container.querySelector(`.wt-header-row-label .wt-col-head[data-idx="${colIdx}"]`)
-    || container.querySelector(`.wt-col-head[data-idx="${colIdx}"]`)
-    || container.querySelector(`[data-col="${colIdx}"]`);
-  if (!th) return;
-
-  const scrollerRect = scroller.getBoundingClientRect();
-  const thRect = th.getBoundingClientRect();
-  const currentLeft = scroller.scrollLeft || 0;
-  const targetLeft = currentLeft
-    + (thRect.left - scrollerRect.left)
-    - (scroller.clientWidth / 2)
-    + (thRect.width / 2);
-  const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-  const left = Math.max(0, Math.min(maxLeft, targetLeft));
-
-  if (typeof scroller.scrollTo === 'function') {
-    scroller.scrollTo({ left, behavior });
-  } else {
-    scroller.scrollLeft = left;
-  }
-}
-
-/**
- * Compute the safe viewport area inside the map container, excluding the
- * regions occluded by the side-panel (right) and the bottom-panel (bottom).
- * The vertical safe area is therefore bounded above by the toolbar/container
- * top and below by the bottom-panel divider line.
- */
-function _getMapSafeArea() {
-  const map = mapManager.map;
-  const container = map.getContainer();
-  const rect = container.getBoundingClientRect();
-
-  const sidePanel = document.getElementById('side-panel');
-  const panelOpen = sidePanel?.classList.contains('open');
-  const panelRect = panelOpen ? sidePanel.getBoundingClientRect() : null;
-  const panelOverlap = panelRect ? Math.max(0, rect.right - panelRect.left) : 0;
-
-  const bottomPanel = document.getElementById('bottom-panel');
-  const bpRect = bottomPanel?.getBoundingClientRect();
-  const bottomOverlap = bpRect ? Math.max(0, rect.bottom - bpRect.top) : 0;
-
-  const isMobile = rect.width < 768;
-  const padX = isMobile ? 12 : 16;
-  // Extra top padding on mobile so the card-header buttons stay clear of
-  // the toolbar edge and remain easy to tap.
-  const padTop = isMobile ? 20 : 16;
-  const padBottom = isMobile ? 8 : 12;
-
-  return {
-    rect,
-    safeLeft:   padX,
-    safeRight:  rect.width - panelOverlap - padX,
-    safeTop:    padTop,
-    safeBottom: rect.height - bottomOverlap - padBottom,
-  };
-}
-
-/**
- * Pan the map so the weather card popup is centred in the safe viewport
- * area — vertically the centre is determined by the bottom-panel divider
- * line (i.e. the visible map area), so the card sits midway between the
- * toolbar and the divider, with its top buttons clear of the toolbar edge.
- */
-function panMapToCenterFullCard(colIdx) {
-  const pt = weatherPoints[colIdx];
-  if (!pt) return;
-  const map = mapManager.map;
-
-  const cardEl = document.getElementById(`wc-root-${colIdx}`);
-  if (_wcTiledMode || cardEl?.closest('.weather-card-tiled-layer')) return;
-  const { rect, safeLeft, safeRight, safeTop, safeBottom } = _getMapSafeArea();
-  const safeCenterX = (safeLeft + safeRight) / 2;
-  const safeCenterY = (safeTop + safeBottom) / 2;
-
-  // Inline map cards inherit different marker anchors for waypoints versus
-  // interval points. Measure the rendered card itself so switching between
-  // those marker types lands on the same visual centre.
-  if (cardEl && !cardEl.closest('.mobile-weather-card-layer')) {
-    const cardRect = cardEl.getBoundingClientRect();
-    const cardCenterX = cardRect.left - rect.left + cardRect.width / 2;
-    const cardCenterY = cardRect.top - rect.top + cardRect.height / 2;
-    const dx = cardCenterX - safeCenterX;
-    const dy = cardCenterY - safeCenterY;
-    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-    map.panBy([dx, dy], { animate: true, duration: 0.25 });
-    return;
-  }
-
-  const cardW = cardEl?.offsetWidth || 280;
-  const cardH = cardEl?.offsetHeight || 260;
-  const popupOffsetY = pt.isWaypoint ? 24 : 12;
-
-  // The popup wrapper sits with its bottom at marker_y - popupOffsetY (the
-  // tip is hidden via CSS, so no extra gap is needed). Prefer centering the
-  // card between the toolbar and bottom-panel divider, but clamp its top edge
-  // into the safe area so the header buttons remain reachable on small phones.
-  const targetX = safeCenterX;
-  const desiredCardTop = safeCenterY - cardH / 2;
-  const cardTop = Math.max(safeTop, desiredCardTop);
-  const targetY = cardTop + cardH + popupOffsetY;
-
-  const currentPointPx = map.latLngToContainerPoint([pt.lat, pt.lng]);
-  const dx = currentPointPx.x - targetX;
-  const dy = currentPointPx.y - targetY;
-  if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-  map.panBy([dx, dy], { animate: true, duration: 0.25 });
-}
-
-function scheduleWeatherCardCenter(colIdx, options = {}) {
-  const center = () => panMapToCenterFullCard(colIdx);
-  requestAnimationFrame(() => {
-    requestAnimationFrame(center);
-  });
-  if (options.settle) {
-    setTimeout(center, 120);
-    setTimeout(center, 280);
-  }
-}
-
-/**
- * Pan so the marker lands at the visible centre of the safe area
- * (used when no full card needs vertical room). On mobile this keeps
- * the marker above the bottom-panel divider rather than hidden behind it.
- */
-function panMapToVisibleCenter(latlng) {
-  const map = mapManager.map;
-  const { safeLeft, safeRight, safeTop, safeBottom } = _getMapSafeArea();
-  const targetX = (safeLeft + safeRight) / 2;
-  const targetY = (safeTop + safeBottom) / 2;
-  const currentPointPx = map.latLngToContainerPoint(latlng);
-  const dx = currentPointPx.x - targetX;
-  const dy = currentPointPx.y - targetY;
-  if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-  map.panBy([dx, dy], { animate: true, duration: 0.25 });
-}
-
-/**
- * Unified highlight: sync weather table, elevation chart, map marker,
- * and side-panel waypoint item for the given weather-column index.
- * All columns that share the same coordinate are highlighted together.
- */
-function highlightPoint(colIdx, toggle = false, options = {}) {
-  if (toggle && typeof toggle === 'object') {
-    options = toggle;
-    toggle = !!options.toggle;
-  }
-  if (colIdx < 0 || colIdx >= weatherPoints.length) return;
-  const pt = weatherPoints[colIdx];
-
-  // If toggle is true and this column is already highlighted, clear everything
-  const container = document.getElementById('weather-table-container');
-  const isAlreadyHighlighted = container?.querySelector(`.wt-col-highlight[data-idx="${colIdx}"]`) !== null;
-  if (toggle && isAlreadyHighlighted) {
-    clearAllHighlights();
-    return;
-  }
-
-  // 1. Weather table — highlight exactly the clicked column
-  highlightWeatherColumn(colIdx);
-  centerWeatherColumn(colIdx);
-
-  // 2. Elevation chart — crosshair at this column's route position
-  const sampledPts = elevationProfile.points;
-  const sampledDists = elevationProfile.distances;
-  if (sampledPts && sampledPts.length > 1 && currentRouteCoords.length > 1) {
-    const fullDist = getRouteMetrics().totalDistM;
-    if (fullDist > 0) {
-      const frac = Math.max(0, Math.min(1, (pt._cum || 0) / fullDist));
-      const idx = Math.round(frac * (sampledPts.length - 1));
-      elevationProfile.centerHorizontallyAtIndex(idx);
-      elevationProfile.showCrosshairAtIndex(idx);
-    }
-  }
-
-  // 3. Map — highlight the physical waypoint marker (one per wpIndex per leg)
-  if (pt.isWaypoint && pt.wpIndex !== undefined && !pt.isReturn) {
-    mapManager.highlightWaypoint(pt.wpIndex);
-    mapManager.clearHoverMarker();
-  } else if (pt.isWaypoint && pt.isReturn && pt.wpIndex !== undefined) {
-    mapManager.highlightReturnWaypoint(pt.wpIndex);
-    mapManager.clearHoverMarker();
-  } else {
-    mapManager.clearWaypointHighlight();
-    mapManager.showHoverMarker(pt.lat, pt.lng, _weatherPointGradColor(pt));
-  }
-
-  // 4. Side panel — highlight the outgoing waypoint item row
-  const items = waypointList.querySelectorAll('.waypoint-item');
-  items.forEach(el => el.classList.remove('wp-highlight'));
-  if (pt.isWaypoint && pt.wpIndex !== undefined) {
-    const item = items[pt.wpIndex];
-    if (item) {
-      item.classList.add('wp-highlight');
-      item.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  }
-
-  // 5. Weather Card — Highlight the card and bring to front
-  document.querySelectorAll('.weather-card.is-highlighted').forEach(el => {
-    el.classList.remove('is-highlighted');
-    const popup = el.closest('.leaflet-popup');
-    if (popup) popup.style.zIndex = '';
-    el.closest('.leaflet-marker-icon')?.classList.remove('has-highlighted-weather-card');
-  });
-  const card = document.getElementById(`wc-root-${colIdx}`);
-  if (card) {
-    card.classList.add('is-highlighted');
-    const popup = card.closest('.leaflet-popup');
-    if (popup) popup.style.zIndex = '1000';
-    card.closest('.leaflet-marker-icon')?.classList.add('has-highlighted-weather-card');
-    if (_wcTiledMode && card.closest('#weather-card-tiled-layer')) {
-      mapManager.setTiledWeatherCardActive(colIdx);
-      if (options.scrollTiledCard !== false) {
-        mapManager.scrollTiledWeatherCardIntoView(colIdx, 'smooth');
-      }
-    }
-  }
-
-  // 6. Map Centering: default highlight taps only pan when there is no open
-  // card. Card navigation/collapse can opt in so the newly highlighted marker
-  // remains visible after the popup size or target changes.
-  if (_wcTiledMode) {
-    if (waypointCentering && options.centerMap !== false) {
-      panMapToVisibleCenter([pt.lat, pt.lng]);
-    }
-    if (pt.isWaypoint && pt.wpIndex !== undefined) {
-      syncToolsToSelectedWaypoint(pt.wpIndex, !!pt.isReturn);
-    }
-    return;
-  }
-  const cardMode = _wcStates.get(colIdx);
-  if (waypointCentering && cardMode === 'full' && options.centerFullCard !== false) {
-    scheduleWeatherCardCenter(colIdx, { settle: true });
-    return;
-  }
-  const shouldCenterMap = options.centerMap === true || (options.centerMap !== false && !cardMode);
-  if (waypointCentering && shouldCenterMap) {
-    panMapToVisibleCenter([pt.lat, pt.lng]);
-  }
-  if (pt.isWaypoint && pt.wpIndex !== undefined) {
-    syncToolsToSelectedWaypoint(pt.wpIndex, !!pt.isReturn);
-  }
-}
-
-/** Remove all cross-view highlights. */
-function clearAllHighlights() {
-  document.querySelectorAll('.wt-col-highlight').forEach(el => {
-    el.classList.remove('wt-col-highlight');
-    el.style.removeProperty('background-color');
-  });
-  document.querySelectorAll('.waypoint-item.wp-highlight').forEach(el => el.classList.remove('wp-highlight'));
-  document.querySelectorAll('.weather-card.is-highlighted').forEach(el => {
-    el.classList.remove('is-highlighted');
-    const popup = el.closest('.leaflet-popup');
-    if (popup) popup.style.zIndex = '';
-    el.closest('.leaflet-marker-icon')?.classList.remove('has-highlighted-weather-card');
-  });
-  mapManager.clearWaypointHighlight();
-  mapManager.clearHoverMarker();
-  elevationProfile.hideCrosshair();
-  updateMapCenterVariables();
-}
-
-function updateElevationMarkers() {
-  if (weatherPoints.length === 0 || currentRouteCoords.length < 2) {
-    elevationProfile.setWaypointMarkers([]);
-    return;
-  }
-  // Only show actual waypoints and km-interval markers; exclude auto-midpoints
-  const sampledPts = elevationProfile.points;
-  const sampledDists = elevationProfile.distances;
-
-  const fullTotalDist = getRouteMetrics().totalDistM;
-
-  const markers = [];
-  weatherPoints.forEach((pt, colIdx) => {
-    if (pt.isWaypoint || segmentIntervalKm > 0 || speedIntervalMode) {
-      let cumDistM = pt._cum || 0;
-      let dataIdx = null;
-      if (sampledPts && sampledPts.length > 1 && fullTotalDist > 0) {
-        // Map pt._cum fraction → sampled index (handles round-trip correctly since
-        // fraction is monotonic and sampled indices match route order)
-        const fraction = Math.max(0, Math.min(1, cumDistM / fullTotalDist));
-        dataIdx = Math.round(fraction * (sampledPts.length - 1));
-        cumDistM = sampledDists[dataIdx] || 0;
-      }
-
-      // Try to find weather icon for this point
-      const schedule = getWeatherPointSchedule(pt, colIdx);
-      const cached = schedule ? getWeatherCacheData(pt, schedule.date, schedule.hour) : null;
-      let weatherIcon = cached?.weatherIcon || getSavedWeatherCells(pt)?.weather?.split(' ')[0] || null;
-
-      // Filter weather icons based on visibility settings
-      if (pt.isWaypoint && !showWpIcon) weatherIcon = null;
-      if (!pt.isWaypoint && !showImIcon) weatherIcon = null;
-
-      markers.push({ cumDistM, dataIdx, label: pt.label, colIdx, isWaypoint: pt.isWaypoint, weatherIcon });
-    }
-  });
-  elevationProfile.setWaypointMarkers(markers);
-}
+// =========== Elevation Markers controller (extracted to src/app/elevationMarkersController.js) ===========
+const elevationMarkersController = createElevationMarkersController({
+  get _wcStates() { return _wcStates; },
+  get _wcTiledMode() { return _wcTiledMode; },
+  get currentRouteCoords() { return currentRouteCoords; },
+  elevationProfile,
+  getRouteMetrics,
+  getSavedWeatherCells,
+  getWeatherCacheData,
+  getWeatherPointSchedule,
+  mapManager,
+  get roundTripMode() { return roundTripMode; },
+  get segmentIntervalKm() { return segmentIntervalKm; },
+  get showImIcon() { return showImIcon; },
+  get showWpIcon() { return showWpIcon; },
+  get speedIntervalMode() { return speedIntervalMode; },
+  syncToolsToSelectedWaypoint,
+  updateMapCenterVariables,
+  get waypointCentering() { return waypointCentering; },
+  waypointList,
+  get weatherPoints() { return weatherPoints; },
+});
+const {
+  _getMapSafeArea,
+  _weatherPointGradColor,
+  centerWeatherColumn,
+  clearAllHighlights,
+  highlightPoint,
+  highlightWeatherColumn,
+  panMapToCenterFullCard,
+  panMapToVisibleCenter,
+  scheduleWeatherCardCenter,
+  updateElevationMarkers,
+} = elevationMarkersController;
 
 function refreshLanguageSensitiveUi() {
   renderWeatherPanel();
@@ -11718,6 +10377,7 @@ async function init() {
   });
   renderFavoritesList();
   updateRouteLibraryCurrent();
+  updatePlanTabBadge();
 
   // Seed undo/redo history with the restored state as the baseline.
   historyInit();

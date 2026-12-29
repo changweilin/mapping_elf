@@ -23,13 +23,39 @@
   --accent-gradient-subtle: linear-gradient(135deg, rgba(34, 197, 139, 0.14) 0%, rgba(14, 165, 233, 0.14) 100%);
 
   /* Semantic Z-Index Scale */
+  --z-behind: -1;
   --z-map: 0;
+  --z-base: 1;
+  --z-raised: 2;
+  --z-above: 3;
+  --z-sticky-sm: 5;
+  --z-layer: 10;
+  --z-layer-toggle: 11;
+  --z-viewer-hud: 12;
+  --z-viewer-controls: 14;
+  --z-viewer-card: 16;
+  --z-viewer-bar: 30;
+  --z-table-sticky: 40;
   --z-hud: 100;
   --z-panel: 200;
+  --z-map-backdrop: 490;
+  --z-map-btn-below: 590;
+  --z-map-btn: 600;
+  --z-map-btn-top: 610;
+  --z-weather-pin: 615;
+  --z-radial-backdrop: 900;
   --z-drawer: 950;
+  --z-radial-menu: 960;
   --z-popover: 1000;
+  --z-popover-active: 1001;
   --z-modal: 2000;
+  --z-leaflet-popup-low: 2100;
+  --z-leaflet-popup-high: 2300;
+  --z-tooltip: 4000;
+  --z-leaflet-top: 5000;
   --z-toast: 9999;
+  --z-fullscreen: 10000;
+  --z-drag-delete: 10005;
   --z-overlay: 10020;
 
   --danger: #f87171;

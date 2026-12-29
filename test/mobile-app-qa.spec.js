@@ -101,12 +101,19 @@ async function clickStable(page, selector) {
   await locator.evaluate((el) => el.click());
 }
 
-async function openRouteLibrary(page) {
-  const body = page.locator('#file-management-body');
+async function openRouteLibrary(page, section = 'saved') {
+  const panel = page.locator('#side-panel');
+  if (!(await panel.evaluate((el) => el.classList.contains('open')))) {
+    await clickStable(page, '#btn-toggle-panel');
+    await expect(panel).toHaveClass(/open/);
+  }
+  await clickStable(page, '[data-side-tab="files"]');
+  await expect(page.locator('#side-tabpanel-files')).toBeVisible();
+  const body = page.locator(`#route-library-tab-${section}`);
   await expect(body).toBeAttached();
   const className = await body.getAttribute('class');
   if (className?.includes('collapsed')) {
-    await clickStable(page, '#file-management-toggle-header h3');
+    await clickStable(page, `#route-library-${section}-toggle-header h3`);
   }
   await expect(body).not.toHaveClass(/collapsed/);
 }
@@ -168,12 +175,18 @@ async function addWaypointsAtFractions(page, points) {
 }
 
 async function addWaypointByCoordinateSearch(page, lat, lng, expectedCount) {
-  await page.locator('#search-input').fill(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
-  await clickStable(page, '#btn-search');
-  const addButton = page.locator('#search-results .search-result-add').first();
+  const bar = page.locator('#map-search-bar');
+  if (await bar.evaluate((el) => el.classList.contains('hidden'))) {
+    await clickStable(page, '#btn-map-search');
+    await expect(bar).toBeVisible();
+  }
+  await page.locator('#map-search-input').fill(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
+  await clickStable(page, '#btn-map-search-go');
+  const addButton = page.locator('#map-search-results .search-result-add').first();
   await expect(addButton).toBeVisible();
   await addButton.evaluate((el) => el.click());
   await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(expectedCount);
+  await clickStable(page, '#btn-map-search-close');
 }
 
 async function addCoordinateSearchWaypoints(page, coords) {
