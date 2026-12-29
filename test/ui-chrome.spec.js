@@ -64,13 +64,13 @@ test.describe('環狀功能選單 (Radial Features Menu)', () => {
     expect(Math.abs(btnCenterPoint.x - mapCenter.x)).toBeLessThanOrEqual(2);
     expect(Math.abs(btnCenterPoint.y - mapCenter.y)).toBeLessThanOrEqual(2);
 
-    await page.waitForTimeout(450);
-
     for (const btn of [measureBtn, shapeBtn, starBtn, weatherBtn, catchmentBtn, view3dBtn]) {
-      const box = await btn.boundingBox();
-      const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      const dist = Math.hypot(pt.x - btnCenterPoint.x, pt.y - btnCenterPoint.y);
-      expect(Math.abs(dist - 125)).toBeLessThanOrEqual(3);
+      await expect.poll(async () => {
+        const box = await btn.boundingBox();
+        if (!box) return Infinity;
+        const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        return Math.abs(Math.hypot(pt.x - btnCenterPoint.x, pt.y - btnCenterPoint.y) - 125);
+      }, { timeout: 2000 }).toBeLessThanOrEqual(3);
     }
 
     await btnFeatures.click();
@@ -141,7 +141,6 @@ test.describe('環狀功能選單 (Radial Features Menu)', () => {
     const btnCenter = page.locator('#btn-radial-center');
 
     await btnFeatures.click();
-    await page.waitForTimeout(450);
 
     const mapBox = await page.locator('#map').boundingBox();
     const centerBox = await btnCenter.boundingBox();
@@ -152,10 +151,12 @@ test.describe('環狀功能選單 (Radial Features Menu)', () => {
     expect(Math.abs(btnCenterPoint.y - mapCenter.y)).toBeLessThanOrEqual(2);
 
     for (const id of ['#btn-measure-tool', '#btn-shape-tool', '#btn-star-tool', '#btn-weather-tool', '#btn-catchment-tool', '#btn-view-3d']) {
-      const box = await page.locator(id).boundingBox();
-      const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      const dist = Math.hypot(pt.x - btnCenterPoint.x, pt.y - btnCenterPoint.y);
-      expect(Math.abs(dist - 108)).toBeLessThanOrEqual(3);
+      await expect.poll(async () => {
+        const box = await page.locator(id).boundingBox();
+        if (!box) return Infinity;
+        const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        return Math.abs(Math.hypot(pt.x - btnCenterPoint.x, pt.y - btnCenterPoint.y) - 108);
+      }, { timeout: 2000 }).toBeLessThanOrEqual(3);
     }
   });
 
@@ -239,7 +240,7 @@ test.describe('handedness toggle', () => {
     await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
     expect(await page.evaluate(() => localStorage.getItem('mappingElf_handedness'))).toBe('left');
 
-    await page.waitForTimeout(450);
+    await expect.poll(async () => (await page.locator('#side-panel').boundingBox())?.x ?? Infinity, { timeout: 2000 }).toBeLessThan(10);
 
     side = await page.locator('#side-panel').boundingBox();
     bottom = await page.locator('#bottom-panel').boundingBox();
@@ -257,7 +258,7 @@ test.describe('handedness toggle', () => {
     await page.waitForSelector('#btn-toggle-handedness', { state: 'visible' });
     await expect(page.locator('html')).toHaveClass(/left-handed/);
     await expect(page.locator('#btn-toggle-handedness')).toHaveAttribute('aria-pressed', 'true');
-    await page.waitForTimeout(450);
+    await expect.poll(async () => (await page.locator('#side-panel').boundingBox())?.x ?? Infinity, { timeout: 2000 }).toBeLessThan(10);
 
     side = await page.locator('#side-panel').boundingBox();
     actionBtns = await page.locator('.map-action-btns').boundingBox();
@@ -282,7 +283,10 @@ test.describe('handedness toggle', () => {
     await expect(page.locator('html')).toHaveClass(/left-handed/);
     await page.locator('#btn-toggle-panel').click();
     await expect(sidePanel).not.toHaveClass(/open/);
-    await page.waitForTimeout(400);
+    await expect.poll(async () => {
+      const box = await page.locator('.map-action-btns').boundingBox();
+      return box ? box.x + box.width : 0;
+    }, { timeout: 2000 }).toBeGreaterThan(330);
 
     const actionBtns = await page.locator('.map-action-btns').boundingBox();
     const panelBtn = await page.locator('#btn-toggle-panel').boundingBox();

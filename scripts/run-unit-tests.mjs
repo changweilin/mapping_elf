@@ -18,6 +18,8 @@ const UNIT_TESTS = [
   'test/terrain-surface-osm.test.mjs',
   'test/native-config.mjs',
   'test/app-store.test.mjs',
+  'test/windy-url-builder.test.mjs',
+  'test/measure-geometry.test.mjs',
 ];
 
 function runOne(relPath) {

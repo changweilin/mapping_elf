@@ -29,8 +29,11 @@ import { createKeywordSearchController } from './app/keywordSearchController.js'
 import { createPaceController } from './app/paceController.js';
 import { createFavoritesController } from './app/favoritesController.js';
 import { createElevationMarkersController } from './app/elevationMarkersController.js';
+import { createRadialMenuController } from './app/radialMenuController.js';
 import { appStore } from './app/appStore.js';
 import { createUndoHistory } from './app/undoHistory.js';
+import { formatWindyUrl, buildRowWindyIconHtml, ROW_KEY_TO_WINDY_LAYER, WINDY_LAYER_LABELS, REMAINING_WINDY_LAYERS } from './modules/windyUrlBuilder.js';
+import { polygonAreaM2, formatArea, latLngAtMileage } from './modules/measureGeometry.js';
 // 魔法陣 (star tool) — logic ported 1:1 from the mapping_star project.
 // (src/modules/star/* imports live exclusively in src/app/starToolController.js)
 
@@ -2990,166 +2993,37 @@ function updateMapOfflineBadge() {
 document.addEventListener('mapping-elf:offline-status-changed', updateMapOfflineBadge);
 mapOfflineBadge?.addEventListener('click', () => openRouteLibrary('offline'));
 
-// =========== 環狀功能選單 (Radial Features Menu) ===========
-const radialOverlay = document.getElementById('radial-menu-overlay');
-const radialContainer = document.getElementById('radial-menu-container');
-const btnFeaturesMenu = document.getElementById('btn-features-menu');
-const btnRadialCenter = document.getElementById('btn-radial-center');
-const radialBackdrop = document.getElementById('radial-menu-backdrop');
-
-function isRadialMenuOpen() {
-  return radialOverlay?.classList.contains('open') || false;
-}
-
-function hasActiveFeaturePanel() {
-  const mp = document.getElementById('measure-panel');
-  const sp = document.getElementById('shape-panel');
-  const stp = document.getElementById('star-panel');
-  const wp = document.getElementById('weather-panel');
-  const cp = document.getElementById('catchment-panel');
-  return (!mp?.classList.contains('hidden')) ||
-    (!sp?.classList.contains('hidden')) ||
-    (!stp?.classList.contains('hidden')) ||
-    (!wp?.classList.contains('hidden')) ||
-    (!cp?.classList.contains('hidden'));
-}
-
-function closeAllFeaturePanels() {
-  if (typeof setMeasureActive === 'function' && !document.getElementById('measure-panel')?.classList.contains('hidden')) {
-    setMeasureActive(false);
-  }
-  if (typeof setShapeActive === 'function' && !document.getElementById('shape-panel')?.classList.contains('hidden')) {
-    setShapeActive(false);
-  }
-  if (typeof setStarActive === 'function' && !document.getElementById('star-panel')?.classList.contains('hidden')) {
-    setStarActive(false);
-  }
-  if (typeof setWeatherPanelActive === 'function' && !document.getElementById('weather-panel')?.classList.contains('hidden')) {
-    setWeatherPanelActive(false);
-  }
-  if (typeof setCatchmentPanelActive === 'function' && !document.getElementById('catchment-panel')?.classList.contains('hidden')) {
-    setCatchmentPanelActive(false);
-  }
-}
-
-// Floating UI (map action buttons, centred 功能面板, 環狀選單) yields to the bottom
-// panel through --bottom-panel-offset instead of its real height: a fully
-// expanded panel would otherwise shove them off the top of the screen. The panel
-// paints below them (z:200), so overlapping it is the safe failure mode.
-const BOTTOM_PANEL_CLEARANCE = 300;
-function bottomPanelLayoutOffset(panelH) {
-  const toolbarH = document.querySelector('.toolbar')?.offsetHeight || 0;
-  const clearance = window.innerHeight >= 600 ? 360 : BOTTOM_PANEL_CLEARANCE;
-  return Math.max(0, Math.min(panelH, window.innerHeight - toolbarH - clearance));
-}
-
-function updateMapCenterVariables() {
-  const mapEl = document.getElementById('map');
-  if (!mapEl) return;
-  const rect = mapEl.getBoundingClientRect();
-  let cx = Math.round(rect.left + rect.width / 2);
-  let cy = Math.round(rect.top + rect.height / 2);
-
-  const selectedWp = mapManager?.getSelectedWaypoint?.();
-  if (selectedWp && mapManager.map) {
-    try {
-      const pt = mapManager.map.latLngToContainerPoint(selectedWp);
-      if (pt && pt.x >= 0 && pt.x <= rect.width && pt.y >= 0 && pt.y <= rect.height) {
-        cx = Math.round(rect.left + pt.x);
-        cy = Math.round(rect.top + pt.y);
+// =========== 環狀功能選單 (Radial Features Menu, extracted to src/app/radialMenuController.js) ===========
+const {
+  isRadialMenuOpen,
+  hasActiveFeaturePanel,
+  closeAllFeaturePanels,
+  bottomPanelLayoutOffset,
+  updateMapCenterVariables,
+  updateRadialMenuPosition,
+  openRadialMenu,
+  closeRadialMenu,
+  toggleRadialMenu,
+  syncFeaturesMenuState,
+} = createRadialMenuController({
+  get mapManager() { return mapManager; },
+  setMeasureActive: (active) => { if (typeof setMeasureActive === 'function') setMeasureActive(active); },
+  setShapeActive: (active) => { if (typeof setShapeActive === 'function') setShapeActive(active); },
+  setStarActive: (active) => { if (typeof setStarActive === 'function') setStarActive(active); },
+  setWeatherPanelActive: (active) => { if (typeof setWeatherPanelActive === 'function') setWeatherPanelActive(active); },
+  setCatchmentPanelActive: (active) => { if (typeof setCatchmentPanelActive === 'function') setCatchmentPanelActive(active); },
+  closeTerrainTopLayerOrExit: () => closeTerrainTopLayerOrExit(),
+  isMapSearchBarOpen: () => isMapSearchBarOpen(),
+  closeMapSearchBar: () => closeMapSearchBar(),
+  onWindowResize: () => {
+    if (_wcTiledMode) {
+      const highlighted = document.querySelector('#weather-card-tiled-layer .weather-card.is-highlighted');
+      const activeCol = highlighted ? Number(highlighted.dataset.colIdx) : mapManager.getTiledWeatherCardIndices()[0];
+      if (Number.isInteger(activeCol)) {
+        requestAnimationFrame(() => mapManager.scrollTiledWeatherCardIntoView(activeCol, 'auto'));
       }
-    } catch (_) { }
-  }
-
-  // Keep the centre inside the band the floating panels may centre in. With the
-  // 分割線 dragged near the toolbar the map rect is a sliver, and a panel centred
-  // on it hangs off the top of the screen, close X included.
-  const toolbarH = document.querySelector('.toolbar')?.offsetHeight || 0;
-  const panelH = document.getElementById('bottom-panel')?.offsetHeight || 0;
-  const bandBottom = Math.max(toolbarH + 2, window.innerHeight - bottomPanelLayoutOffset(panelH));
-  // Half of the tallest panel that has to fit, or half the band when it is
-  // shorter than that — in a cramped band the centre is the only safe spot.
-  const half = Math.min(200, (bandBottom - toolbarH) / 2);
-  cy = Math.round(Math.min(Math.max(cy, toolbarH + half), bandBottom - half));
-
-  document.documentElement.style.setProperty('--map-center-x', `${cx}px`);
-  document.documentElement.style.setProperty('--map-center-y', `${cy}px`);
-  if (radialContainer) {
-    radialContainer.style.setProperty('--radial-center-x', `${cx}px`);
-    radialContainer.style.setProperty('--radial-center-y', `${cy}px`);
-  }
-}
-
-function updateRadialMenuPosition() {
-  updateMapCenterVariables();
-}
-
-function openRadialMenu() {
-  if (!radialOverlay) return;
-  updateRadialMenuPosition();
-  radialOverlay.classList.remove('hidden');
-  void radialOverlay.offsetWidth;
-  radialOverlay.classList.add('open');
-  document.body.classList.add('radial-menu-active');
-  radialOverlay.setAttribute('aria-hidden', 'false');
-  btnFeaturesMenu?.setAttribute('aria-expanded', 'true');
-}
-
-function closeRadialMenu() {
-  if (!radialOverlay) return;
-  radialOverlay.classList.remove('open');
-  document.body.classList.remove('radial-menu-active');
-  radialOverlay.setAttribute('aria-hidden', 'true');
-  btnFeaturesMenu?.setAttribute('aria-expanded', 'false');
-}
-
-function toggleRadialMenu() {
-  if (isRadialMenuOpen()) {
-    closeRadialMenu();
-    return;
-  }
-  if (hasActiveFeaturePanel()) {
-    closeAllFeaturePanels();
-    return;
-  }
-  openRadialMenu();
-}
-
-function syncFeaturesMenuState() {
-  const isAnyActive = hasActiveFeaturePanel();
-  btnFeaturesMenu?.setAttribute('aria-pressed', String(isAnyActive));
-  btnFeaturesMenu?.classList.toggle('has-active-feature', isAnyActive);
-  document.body.classList.toggle('feature-panel-active', isAnyActive);
-}
-
-btnFeaturesMenu?.addEventListener('click', toggleRadialMenu);
-btnRadialCenter?.addEventListener('click', closeRadialMenu);
-radialBackdrop?.addEventListener('click', closeRadialMenu);
-
-window.addEventListener('resize', () => {
-  updateMapCenterVariables();
-  if (_wcTiledMode) {
-    const highlighted = document.querySelector('#weather-card-tiled-layer .weather-card.is-highlighted');
-    const activeCol = highlighted ? Number(highlighted.dataset.colIdx) : mapManager.getTiledWeatherCardIndices()[0];
-    if (Number.isInteger(activeCol)) {
-      requestAnimationFrame(() => mapManager.scrollTiledWeatherCardIntoView(activeCol, 'auto'));
     }
-  }
-});
-
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if (!e.defaultPrevented && closeTerrainTopLayerOrExit()) {
-      return;
-    }
-    if (isRadialMenuOpen()) {
-      closeRadialMenu();
-    } else if (hasActiveFeaturePanel()) {
-      closeAllFeaturePanels();
-    } else if (isMapSearchBarOpen()) {
-      closeMapSearchBar();
-    }
-  }
+  },
 });
 
 // =========== 天氣資訊 / 集水區 feature panels ===========
@@ -3292,42 +3166,7 @@ function measureDot(latlng, label) {
   });
 }
 
-// Latitude-corrected planar area (shoelace) in m² — good to <0.5% for the
-// city-scale polygons this tool measures.
-function polygonAreaM2(pts) {
-  if (!Array.isArray(pts) || pts.length < 3) return 0;
-  const R = 6371000.785, toRad = Math.PI / 180;
-  const lat0 = pts.reduce((s, p) => s + p[0], 0) / pts.length;
-  const cosLat0 = Math.cos(lat0 * toRad);
-  const xy = pts.map(([la, ln]) => [ln * toRad * R * cosLat0, la * toRad * R]);
-  let a = 0;
-  for (let i = 0; i < xy.length; i++) {
-    const j = (i + 1) % xy.length;
-    a += xy[i][0] * xy[j][1] - xy[j][0] * xy[i][1];
-  }
-  return Math.abs(a) / 2;
-}
-
-function formatArea(m2) {
-  if (m2 >= 1e6) return `${(m2 / 1e6).toFixed(2)} km²`;
-  if (m2 >= 1e4) return `${(m2 / 1e4).toFixed(2)} ha`;
-  return `${Math.round(m2)} m²`;
-}
-
-function latLngAtMileage(track, dists, m) {
-  if (m <= 0) return track[0];
-  const last = dists[dists.length - 1];
-  if (m >= last) return track[track.length - 1];
-  for (let i = 1; i < track.length; i++) {
-    if (dists[i] >= m) {
-      const segLen = dists[i] - dists[i - 1] || 1;
-      const t = (m - dists[i - 1]) / segLen;
-      const a = track[i - 1], b = track[i];
-      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    }
-  }
-  return track[track.length - 1];
-}
+// polygonAreaM2, formatArea, latLngAtMileage imported from ./modules/measureGeometry.js
 
 function renderMeasureReadout(rows) {
   if (!measureReadoutEl) return;
@@ -6034,57 +5873,18 @@ async function installNativeFileOpenHandlers() {
   if (launchUrl) await handleNativeImportUrl(launchUrl);
 }
 
-// =========== Windy URL Builder ===========
+// =========== Windy URL Builder (pure formatter in src/modules/windyUrlBuilder.js) ===========
 
 function buildWindyUrl(lat, lng, date, hour, layerOverride) {
-  const zoom = Math.round(mapManager.map.getZoom());
-  const latF = lat.toFixed(3);
-  const lngF = lng.toFixed(3);
-  const layer = layerOverride || windyLayer;
-  const model = windyModel;
-  let ts = '';
-  if (date && hour != null) {
-    const localDt = new Date(`${date}T${String(hour).padStart(2, '0')}:00:00`);
-    const utcDate = localDt.getUTCFullYear() + '-' +
-      String(localDt.getUTCMonth() + 1).padStart(2, '0') + '-' +
-      String(localDt.getUTCDate()).padStart(2, '0');
-    const utcHour = String(localDt.getUTCHours()).padStart(2, '0');
-    ts = `,${utcDate}-${utcHour}`;
-  }
-
-  // multimodel: special URL regardless of layer
-  if (model === 'multimodel') {
-    return `https://www.windy.com/multimodel/${latF}/${lngF}?satellite${ts},${latF},${lngF},${zoom}`;
-  }
-
-  // Layers with fixed paths — model does not change the path, only the view layer
-  // meteogram / airgram: always their own path, use model as query if non-ECMWF
-  if (layer === 'meteogram') {
-    const q = model === 'ecmwf' ? 'satellite' : model;
-    return `https://www.windy.com/${latF}/${lngF}/meteogram?${q}${ts},${latF},${lngF},${zoom}`;
-  }
-  if (layer === 'airgram') {
-    const q = model === 'ecmwf' ? 'satellite' : model;
-    return `https://www.windy.com/${latF}/${lngF}/airgram?${q}${ts},${latF},${lngF},${zoom}`;
-  }
-  // airq (CAMS): always its own path, model not applicable
-  if (layer === 'airq') {
-    return `https://www.windy.com/${latF}/${lngF}/cams/airq?satellite${ts},${latF},${lngF},${zoom}`;
-  }
-
-  // For non-ECMWF models: model path + layer as query parameter
-  if (model !== 'ecmwf') {
-    return `https://www.windy.com/${latF}/${lngF}/${model}?${layer}${ts},${latF},${lngF},${zoom}`;
-  }
-
-  // ECMWF model: wind and clouds use path segments; rest use query-only
-  if (layer === 'wind') {
-    return `https://www.windy.com/${latF}/${lngF}/wind?satellite${ts},${latF},${lngF},${zoom}`;
-  }
-  if (layer === 'clouds') {
-    return `https://www.windy.com/${latF}/${lngF}/meteogram?clouds${ts},${latF},${lngF},${zoom}`;
-  }
-  return `https://www.windy.com/${latF}/${lngF}?${layer}${ts},${latF},${lngF},${zoom}`;
+  return formatWindyUrl({
+    lat,
+    lng,
+    date,
+    hour,
+    layer: layerOverride || windyLayer,
+    model: windyModel,
+    zoom: mapManager.map.getZoom(),
+  });
 }
 
 function refreshWindyLinks() {
@@ -6114,33 +5914,8 @@ function refreshWindyLinks() {
 }
 
 // =========== Weather Panel ===========
-
-/** Weather-row key → Windy layer (only those that have a direct Windy counterpart). */
-const ROW_KEY_TO_WINDY_LAYER = {
-  temp: 'temp',
-  precipitation: 'rain',
-  windSpeed: 'wind',
-  cloudCover: 'clouds',
-};
-
-const WINDY_LAYER_LABELS = {
-  temp: '溫度',
-  rain: '降雨',
-  wind: '風速',
-  clouds: '雲',
-};
-
-/** Layers still shown in the dropdown (ones without a direct row counterpart). */
-const REMAINING_WINDY_LAYERS = new Set([
-  'radar', 'satellite', 'thunder', 'rainAccu', 'waves',
-  'meteogram', 'airgram', 'airq',
-]);
-
-function buildRowWindyIconHtml(layer, url, size = 12) {
-  const title = `在 Windy 開啟「${WINDY_LAYER_LABELS[layer] || layer}」圖層`;
-  return ` <a class="row-windy-link" href="${url}" target="_blank" rel="noopener" title="${title}" data-layer="${layer}" onclick="event.stopPropagation()">` +
-    `<img src="https://www.windy.com/favicon.ico" width="${size}" height="${size}" alt="Windy" class="windy-favicon"></a>`;
-}
+// ROW_KEY_TO_WINDY_LAYER, WINDY_LAYER_LABELS, REMAINING_WINDY_LAYERS, buildRowWindyIconHtml
+// imported from ./modules/windyUrlBuilder.js
 
 const WEATHER_TOP_ROWS = [
   { key: 'weather', label: '天氣' },

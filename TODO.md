@@ -20,12 +20,6 @@ Last updated: 2026-12-29
 | R2 | 阻塞（缺金鑰） | Android 正式簽章與內測上傳 | 配置 `.gitignore` 忽略之 `android/keystore.properties` 與 upload keystore，重建已簽章 `app-release.aab`（`npm run android:bundle:release`）並上傳 Google Play internal testing。 | `doc/app-deployment-plan.md` |
 | R3 | 待辦（上架前） | 商店與合規收斂 | 1. 確認 GitHub Pages `privacy.html` 公開 URL 可正常開啟。<br>2. 補齊原生實機截圖並核對 Google Play Data safety / Apple App Privacy 線上表單。<br>3. 決策 dev-tool `@capacitor/assets` 剩餘 11 項 `npm audit` 警示（runtime `--omit=dev` 已為 0 漏洞）。 | `doc/privacy-data-flow.md`、`doc/app-store-disclosure-draft.md`、`doc/store-listing-draft.md` |
 
-### 進階重構與體驗優化計畫（可選／低優先，按需排程）
-
-| 序 | 狀態 | 工作包 | 目標與範圍 |
-| --- | --- | --- | --- |
-| P4 | 待排程 | 側欄分頁與搜尋列精簡 | 評估將側欄收斂為 3 分頁（規劃／顯示／檔案）並整併重複搜尋入口，兼顧手機／電腦操作直覺並維持既有 DOM ID 與 E2E 佈局契約。 |
-
 ## 驗證門檻
 
 一般修改必跑：

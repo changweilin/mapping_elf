@@ -4,7 +4,7 @@
  *  2. Tiled weather cards layout across viewports (10 tests, formerly weather-card-tiled.spec.js)
  *  3. Weather timeline regression (2 tests, formerly weather-regression.spec.js)
  */
-import { test, expect, waitForAppReady } from './helpers/fixtures.mjs';
+import { test, expect, waitForAppReady, addWaypointByCoordinateSearch } from './helpers/fixtures.mjs';
 import { openTool } from './helpers/openTool.js';
 import {
   ANCHOR,
@@ -1053,21 +1053,6 @@ test.describe('weather timeline regression', () => {
 
     await page.goto('/');
     await waitForAppReady(page);
-  }
-
-  async function addWaypointByCoordinateSearch(page, lat, lng, expectedCount) {
-    const bar = page.locator('#map-search-bar');
-    if (await bar.evaluate((el) => el.classList.contains('hidden'))) {
-      await page.locator('#btn-map-search').click();
-      await expect(bar).toBeVisible();
-    }
-    await page.locator('#map-search-input').fill(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
-    await page.locator('#btn-map-search-go').click();
-    const addButton = page.locator('#map-search-results .search-result-add').first();
-    await expect(addButton).toBeVisible();
-    await addButton.click();
-    await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(expectedCount);
-    await page.locator('#btn-map-search-close').click();
   }
 
   async function addCoordinateSearchWaypoints(page, coords) {
