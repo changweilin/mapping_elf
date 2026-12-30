@@ -1,8 +1,8 @@
 /**
  * Consolidated 集水區 (Catchment) E2E Suite — 19 tests across 5 cohesive groups:
- *  1. Master switch & gating (7 tests, formerly catchment-master-toggle.spec.js)
- *  2. Two-pass load order & 水文資訊 toggle (3 tests, formerly catchment-load-phases.spec.js)
- *  3. Bottom-panel map basins & card interplay (3 tests, formerly catchment-panel-basins.spec.js)
+ *  1. Master switch, preload default-off & gating (7 tests)
+ *  2. Two-pass load order, 水文資訊 toggle & preload persistence (3 tests)
+ *  3. Tiled catchment card basins, preload lock & load modal (3 tests)
  *  4. Weather + hydrology panel & time picker (2 tests, formerly map-catchment-hydro.spec.js)
  *  5. DEM delineation, offline cache fallback & 平地 fast-path (4 tests, formerly map-catchment-tool.spec.js)
  */
@@ -11,7 +11,6 @@ import { openTool } from './helpers/openTool.js';
 import { ANCHOR, fbmElevation, flood, osrm } from './helpers/apiMocks.mjs';
 
 const MEASURE_CATCHMENT = '#measure-mode-toggle [data-measure-mode="catchment"]';
-const BP_CATCHMENT = '#bp-view-toggle [data-bp-view="catchment"]';
 
 function stubForecast(page, { counter = null, fullWeather = false } = {}) {
   return page.route(/v1\/forecast/, (route) => {
@@ -103,7 +102,7 @@ async function clickMapAnchor(page, anchor = ANCHOR) {
   return clickPos;
 }
 
-const cells = (page, section) => page.locator(`[data-cat-section="${section}"] .wt-cell-value`);
+const cells = (page, section) => page.locator(`.weather-card-tiled-layer [data-catch="${section}"] .wc-catch-val`);
 const overlayHidden = (page) => page.waitForFunction(
   () => document.getElementById('route-weather-busy-overlay')?.classList.contains('hidden'),
   null,
@@ -135,21 +134,21 @@ function recordBusyDetails(page) {
   });
 }
 
-async function setupCatchmentPanel(page, { stats = null, trackBusy = false } = {}) {
+async function setupCatchmentPanel(page, { stats = null, trackBusy = false, preload = true, openTiled = true } = {}) {
   if (trackBusy) await recordBusyDetails(page);
-  await page.addInitScript(() => {
+  await page.addInitScript((preloadOn) => {
     localStorage.clear();
     localStorage.setItem('mappingElf_routeMode', 'walking');
     localStorage.setItem('mappingElf_roundTrip', '0');
     localStorage.setItem('mappingElf_oLoop', '0');
     localStorage.setItem('mappingElf_language', 'zh-TW');
-    localStorage.setItem('mappingElf_bpView', 'catchment');
+    localStorage.setItem('mappingElf_catchmentPreload', preloadOn ? '1' : '0');
     localStorage.setItem('mappingElf_weatherTableCollapsed', '1');
     localStorage.setItem('mappingElf_collectiveMarked', '0');
     localStorage.setItem('mappingElf_collectiveIntermediate', '0');
     localStorage.setItem('mappingElf_collectiveAll', '0');
     localStorage.setItem('mappingElf_mapView', JSON.stringify({ lat: 23.5, lng: 121.0, zoom: 14 }));
-  });
+  }, preload);
   await osrm(page);
   await stubForecast(page);
   await flood(page, stats ? { stats } : {});
@@ -164,6 +163,11 @@ async function setupCatchmentPanel(page, { stats = null, trackBusy = false } = {
   await expect(page.locator('#waypoint-list .waypoint-item')).toHaveCount(2);
   await expect(page.locator('.custom-waypoint-icon .wp-weather-badge.is-loaded').first()).toBeVisible();
   await page.waitForFunction(() => !document.body.classList.contains('weather-card-busy'), null, { timeout: 40000 });
+  if (openTiled) {
+    await openTool(page, '#btn-catchment-tool');
+    await page.locator('#btn-catchment-quick-view').click();
+    await expect(page.locator('.weather-card-tiled-layer')).toHaveClass(/is-open/);
+  }
 }
 
 // =========================================================================
@@ -177,10 +181,12 @@ test.describe('catchment master toggle', () => {
     await expect(page.locator('#catchment-enable-block')).toBeVisible();
   }
 
-  test('catchment switch defaults on and every catchment control is usable', async ({ page }) => {
+  test('catchment switch defaults on, preload defaults off, and every catchment control is usable', async ({ page }) => {
     await openCatchmentTool(page);
     await expect(page.locator('#catchment-enable-block')).toBeChecked();
-    for (const sel of [MEASURE_CATCHMENT, BP_CATCHMENT, '#wp-detail-catchment', '#im-detail-catchment',
+    await expect(page.locator('#catchment-enable-preload')).not.toBeChecked();
+    for (const sel of [MEASURE_CATCHMENT, '#catchment-enable-info', '#catchment-enable-preload',
+      '#wp-detail-catchment', '#im-detail-catchment',
       '#btn-catchment-quick-fetch', '#btn-catchment-quick-view']) {
       await expect(page.locator(sel)).toBeEnabled();
     }
@@ -206,7 +212,7 @@ test.describe('catchment master toggle', () => {
     await openCatchmentTool(page);
     await page.locator('#catchment-enable-block').uncheck();
 
-    const gated = [MEASURE_CATCHMENT, BP_CATCHMENT, '#catchment-enable-info',
+    const gated = [MEASURE_CATCHMENT, '#catchment-enable-info', '#catchment-enable-preload',
       '#wp-detail-catchment', '#im-detail-catchment',
       '#btn-catchment-quick-fetch', '#btn-catchment-quick-view'];
     for (const sel of gated) await expect(page.locator(sel)).toBeDisabled();
@@ -217,14 +223,20 @@ test.describe('catchment master toggle', () => {
     for (const sel of gated) await expect(page.locator(sel)).toBeEnabled();
   });
 
-  test('switching off steps the bottom panel out of the 集水區 view', async ({ page }) => {
-    await openCatchmentTool(page);
-    await page.locator(BP_CATCHMENT).click();
-    await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-catchment/);
+  test('switching off keeps the bottom panel in elevation mode and locks tiled catchment actions', async ({ page }) => {
+    await setupCatchmentPanel(page, { preload: false, openTiled: true });
+    await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
+    await expect(page.locator('.wc-tiled-toolbar [data-tiled-action="view-catchment"]')).toBeEnabled();
 
+    await page.locator('.wc-tiled-toolbar [data-tiled-action="close-tiled"]').click();
+    await openTool(page, '#btn-catchment-tool');
     await page.locator('#catchment-enable-block').uncheck();
     await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
-    await expect(page.locator(BP_CATCHMENT)).not.toHaveClass(/active/);
+    await openTool(page, '#btn-weather-tool');
+    await page.locator('#btn-weather-quick-view').click();
+    await expect(page.locator('.weather-card-tiled-layer')).toHaveClass(/is-open/);
+    await expect(page.locator('.wc-tiled-toolbar [data-tiled-action="view-catchment"]')).toBeDisabled();
+    await expect(page.locator('.wc-tiled-toolbar [data-tiled-action="fetch-catchment"]')).toBeDisabled();
   });
 
   test('switching off drops the 量測工具 out of catchment mode', async ({ page }) => {
@@ -242,7 +254,6 @@ test.describe('catchment master toggle', () => {
 
   test('the off state persists across a reload and blocks a restored catchment surface', async ({ page }) => {
     await openCatchmentTool(page);
-    await page.locator(BP_CATCHMENT).click();
     await openTool(page, '#btn-measure-tool');
     await page.locator(MEASURE_CATCHMENT).click();
     await expect(page.locator(MEASURE_CATCHMENT)).toHaveClass(/active/);
@@ -254,7 +265,7 @@ test.describe('catchment master toggle', () => {
     await openTool(page, '#btn-catchment-tool');
     await expect(page.locator('#catchment-enable-block')).not.toBeChecked();
     await expect(page.locator(MEASURE_CATCHMENT)).toBeDisabled();
-    await expect(page.locator(BP_CATCHMENT)).toBeDisabled();
+    await expect(page.locator('#catchment-enable-preload')).toBeDisabled();
     await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
     await expect(page.locator('#measure-mode-toggle [data-measure-mode="segment"]')).toHaveClass(/active/);
   });
@@ -274,12 +285,12 @@ test.describe('catchment master toggle', () => {
 });
 
 // =========================================================================
-// 2. Two-Pass Load Phases & 水文資訊 Toggle
+// 2. Two-Pass Load Phases, 水文資訊 Toggle & Preload Persistence
 // =========================================================================
 test.describe('catchment load phases', () => {
   test('the progress bar runs 集水區域 to completion before 水文資訊 starts', async ({ page }) => {
     const stats = { demCalls: 0, floodCalls: 0 };
-    await setupCatchmentPanel(page, { stats, trackBusy: true });
+    await setupCatchmentPanel(page, { stats, trackBusy: true, preload: true });
 
     await expect(cells(page, 'hydro').filter({ hasText: '…' })).toHaveCount(0, { timeout: 60000 });
     await overlayHidden(page);
@@ -296,60 +307,71 @@ test.describe('catchment load phases', () => {
     expect(blockLines.at(-1)).toMatch(/載入集水區域 (\d+)\/\1$/);
 
     await expect(cells(page, 'terrain').filter({ hasText: '—' })).toHaveCount(0);
-    expect(await page.locator('[data-cat-section="hydro"] .risk-chip').count()).toBeGreaterThanOrEqual(4);
+    expect(await page.locator('.weather-card-tiled-layer [data-catch="hydro"] .risk-chip').count()).toBeGreaterThanOrEqual(4);
     expect(stats.floodCalls).toBeGreaterThan(0);
   });
 
   test('水文資訊 off: 水文 rows are neither rendered nor requested', async ({ page }) => {
     const stats = { demCalls: 0, floodCalls: 0 };
-    await setupCatchmentPanel(page, { stats, trackBusy: true });
+    await setupCatchmentPanel(page, { stats, trackBusy: true, preload: true });
     await expect(cells(page, 'hydro').filter({ hasText: '…' })).toHaveCount(0, { timeout: 60000 });
     await overlayHidden(page);
 
+    await page.locator('.wc-tiled-toolbar [data-tiled-action="close-tiled"]').click();
     await openTool(page, '#btn-catchment-tool');
     await page.locator('#catchment-enable-info').uncheck();
+    await page.locator('#btn-catchment-quick-view').click();
 
     await expect(cells(page, 'hydro')).toHaveCount(0);
     await expect(cells(page, 'terrain').first()).toBeVisible();
 
     const floodBefore = stats.floodCalls;
-    await page.locator('#btn-catchment-quick-fetch').click();
+    await page.locator('.wc-tiled-toolbar [data-tiled-action="fetch-catchment"]').click();
     await overlayHidden(page);
     expect(stats.floodCalls).toBe(floodBefore);
 
+    await page.locator('.wc-tiled-toolbar [data-tiled-action="close-tiled"]').click();
+    await openTool(page, '#btn-catchment-tool');
     await page.locator('#catchment-enable-info').check();
-    expect(await page.locator('[data-cat-section="hydro"] .risk-chip').count()).toBeGreaterThanOrEqual(4);
+    await page.locator('#btn-catchment-quick-view').click();
+    expect(await page.locator('.weather-card-tiled-layer [data-catch="hydro"] .risk-chip').count()).toBeGreaterThanOrEqual(4);
     expect(stats.floodCalls).toBe(floodBefore);
   });
 
-  test('the 水文資訊 choice persists on its own, independently of 集水區域', async ({ page }) => {
+  test('the 水文資訊 and 集水區預載 choices persist independently of 集水區域', async ({ page }) => {
     await page.addInitScript(() => { localStorage.setItem('mappingElf_language', 'zh-TW'); });
     await page.goto('/');
     await page.locator('.leaflet-container').waitFor();
     await openTool(page, '#btn-catchment-tool');
     await expect(page.locator('#catchment-enable-info')).toBeChecked();
+    await expect(page.locator('#catchment-enable-preload')).not.toBeChecked();
 
     await page.locator('#catchment-enable-info').uncheck();
+    await page.locator('#catchment-enable-preload').check();
     await page.reload();
     await page.locator('.leaflet-container').waitFor();
     await openTool(page, '#btn-catchment-tool');
     await expect(page.locator('#catchment-enable-info')).not.toBeChecked();
+    await expect(page.locator('#catchment-enable-preload')).toBeChecked();
     await expect(page.locator('#catchment-enable-block')).toBeChecked();
 
     await page.locator('#catchment-enable-block').uncheck();
     await expect(page.locator('#catchment-enable-info')).toBeDisabled();
+    await expect(page.locator('#catchment-enable-preload')).toBeDisabled();
     await page.locator('#catchment-enable-block').check();
     await expect(page.locator('#catchment-enable-info')).toBeEnabled();
+    await expect(page.locator('#catchment-enable-preload')).toBeEnabled();
     await expect(page.locator('#catchment-enable-info')).not.toBeChecked();
+    await expect(page.locator('#catchment-enable-preload')).toBeChecked();
   });
 });
 
 // =========================================================================
-// 3. Bottom-Panel Map Basins & Card Interplay
+// 3. Tiled Catchment Card Basins, Preload Lock & Load Modal
 // =========================================================================
-test.describe('catchment panel basins', () => {
-  test('集水區 panel draws each column\'s basin on the map', async ({ page }) => {
-    await setupCatchmentPanel(page);
+test.describe('catchment tiled cards & preload lock', () => {
+  test('tiled catchment cards draw each waypoint\'s basin on the map when preload is enabled', async ({ page }) => {
+    await setupCatchmentPanel(page, { preload: true });
 
     await expect.poll(async () => (await mapBasins(page)).length, { timeout: 30000 }).toBe(2);
     for (const b of await mapBasins(page)) {
@@ -357,36 +379,47 @@ test.describe('catchment panel basins', () => {
       expect(b.h).toBeGreaterThan(20);
     }
 
-    await expect(page.locator('.catchment-table .wt-data-cell').first()).not.toHaveText('…');
+    await expect(cells(page, 'terrain').first()).not.toHaveText('…');
   });
 
-  test('panel-driven basins clear when the bottom panel leaves 集水區 view', async ({ page }) => {
-    await setupCatchmentPanel(page);
+  test('tiled catchment basins clear when switching to weather view and redraw on catchment view', async ({ page }) => {
+    await setupCatchmentPanel(page, { preload: true });
     await expect.poll(async () => (await mapBasins(page)).length, { timeout: 30000 }).toBe(2);
 
-    await page.locator('#bp-view-toggle .bp-view-btn[data-bp-view="elev"]').click();
+    await page.locator('.wc-tiled-toolbar [data-tiled-action="view-weather"]').click();
     await expect.poll(async () => (await mapBasins(page)).length, { timeout: 10000 }).toBe(0);
 
-    await page.locator('#bp-view-toggle .bp-view-btn[data-bp-view="catchment"]').click();
+    await page.locator('.wc-tiled-toolbar [data-tiled-action="view-catchment"]').click();
     await expect.poll(async () => (await mapBasins(page)).length, { timeout: 30000 }).toBe(2);
   });
 
-  test('a card-chosen 集水區 basin survives the panel leaving 集水區 view', async ({ page }) => {
-    await setupCatchmentPanel(page);
+  test('with preload off by default, clicking blank hydrology prompts to load single or all points', async ({ page }) => {
+    const stats = { demCalls: 0, floodCalls: 0 };
+    await setupCatchmentPanel(page, { stats, preload: false, openTiled: true });
+
+    expect(stats.demCalls).toBe(0);
+    expect(stats.floodCalls).toBe(0);
+    await expect(page.locator('.weather-card-tiled-layer .wc-catch-load-prompt')).toHaveCount(2);
+    await expect(page.locator('.weather-card-tiled-layer [data-catch="hydro"].wc-catch-unloaded')).toHaveCount(2);
+
+    await page.locator('.weather-card-tiled-layer .wc-catch-load-prompt').first().click();
+    await expect(page.locator('#catchment-load-modal')).not.toHaveClass(/hidden/);
+    await page.locator('#btn-catchment-load-single').click();
+    await expect(page.locator('#catchment-load-modal')).toHaveClass(/hidden/);
+    await overlayHidden(page);
+
+    expect(stats.demCalls).toBeGreaterThan(0);
+    await expect(page.locator('.weather-card-tiled-layer .wc-catch-load-prompt')).toHaveCount(1, { timeout: 30000 });
+    await expect.poll(async () => (await mapBasins(page)).length, { timeout: 30000 }).toBe(1);
+
+    await page.locator('.weather-card-tiled-layer .wc-catch-load-prompt').first().click();
+    await expect(page.locator('#catchment-load-modal')).not.toHaveClass(/hidden/);
+    await page.locator('#btn-catchment-load-all').click();
+    await expect(page.locator('#catchment-load-modal')).toHaveClass(/hidden/);
+    await overlayHidden(page);
+
+    await expect(page.locator('.weather-card-tiled-layer .wc-catch-load-prompt')).toHaveCount(0, { timeout: 30000 });
     await expect.poll(async () => (await mapBasins(page)).length, { timeout: 30000 }).toBe(2);
-
-    await page.locator('.custom-waypoint-icon .wp-weather-badge.is-loaded').first().click();
-    await page.locator('.weather-card').first().waitFor();
-    if (!(await page.locator('.weather-card.full').count())) {
-      await page.locator('.weather-card .q-toggle').first().click();
-    }
-    const viewBtn = page.locator('.weather-card.full [data-wc-view="catchment"]').first();
-    await viewBtn.waitFor({ state: 'attached' });
-    await viewBtn.dispatchEvent('click');
-    await expect(page.locator('.weather-card.full [data-wc-view="catchment"].active').first()).toBeVisible();
-
-    await page.locator('#bp-view-toggle .bp-view-btn[data-bp-view="elev"]').click();
-    await expect.poll(async () => (await mapBasins(page)).length, { timeout: 15000 }).toBe(1);
   });
 });
 

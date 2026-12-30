@@ -145,22 +145,18 @@ test.describe('mobile map decluttering', () => {
 
       const summary = await page.evaluate(() => {
         const bar = document.getElementById('route-summary-bar');
-        const toggle = document.getElementById('bp-view-toggle');
-        const bRect = bar.getBoundingClientRect();
-        const tRect = toggle.getBoundingClientRect();
-        const overlap = bRect.left < tRect.right && bRect.right > tRect.left && bRect.top < tRect.bottom && bRect.bottom > tRect.top;
         return {
+          hasToggle: !!document.getElementById('bp-view-toggle'),
           scrollWidth: bar.scrollWidth,
           clientWidth: bar.clientWidth,
-          overlap,
           distanceVisible: getComputedStyle(document.getElementById('rsb-distance')).display !== 'none',
           ascentVisible: getComputedStyle(document.getElementById('rsb-ascent')).display !== 'none',
           descentVisible: getComputedStyle(document.getElementById('rsb-descent')).display !== 'none',
           timeVisible: getComputedStyle(document.getElementById('rsb-time')).display !== 'none',
         };
       });
+      expect(summary.hasToggle).toBe(false);
       expect(summary.distanceVisible && summary.ascentVisible && summary.descentVisible && summary.timeVisible).toBe(true);
-      expect(summary.overlap).toBe(false);
       expect(summary.scrollWidth).toBeLessThanOrEqual(summary.clientWidth + 2);
 
       // Open weather card and switch to compact mode
@@ -213,29 +209,25 @@ test.describe('mobile map decluttering', () => {
       expect(consoleErrors).toEqual([]);
     });
 
-    test('landscape weather view clears toggle and action buttons; 3D panels stay compact', async ({ page }) => {
+    test('landscape elevation panel stays uncluttered and 3D panels stay compact', async ({ page }) => {
       const consoleErrors = collectUnexpectedConsoleErrors(page);
       await mockExternalServices(page);
       await loadKmlAndClosePanel(page);
 
-      // Switch to weather view and verify #bp-view-toggle clears table column headers
-      // and .map-action-btns clears 更新天氣.
-      await page.locator('#bp-view-toggle [data-bp-view="weather"]').click();
-      await expect(page.locator('#weather-table-container .wt-ctrl-fetch')).toBeVisible();
+      // Bottom panel is pure elevation profile (legacy #bp-view-toggle removed).
+      await expect(page.locator('#bp-view-toggle')).toHaveCount(0);
+      await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
+      await expect(page.locator('#elevation-chart-container')).toBeVisible();
       const layout = await page.evaluate(() => {
-        const overlaps = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
-        const toggleRect = document.getElementById('bp-view-toggle').getBoundingClientRect();
-        const colHeads = Array.from(document.querySelectorAll('#weather-table-container .wt-col-head'))
-          .map((el) => el.getBoundingClientRect());
-        const fetchRect = document.querySelector('#weather-table-container .wt-ctrl-fetch').getBoundingClientRect();
+        const panelRect = document.getElementById('bottom-panel').getBoundingClientRect();
         const actionRect = document.querySelector('.map-action-btns').getBoundingClientRect();
         return {
-          toggleOverlapsHead: colHeads.some((r) => overlaps(toggleRect, r)),
-          actionOverlapsFetch: overlaps(actionRect, fetchRect),
+          panelInViewport: panelRect.bottom <= window.innerHeight + 1 && panelRect.right <= window.innerWidth + 1,
+          actionInViewport: actionRect.bottom <= window.innerHeight + 1 && actionRect.top >= 0,
         };
       });
-      expect(layout.toggleOverlapsHead, '#bp-view-toggle should not cover weather column headers').toBe(false);
-      expect(layout.actionOverlapsFetch, '.map-action-btns should not cover 更新天氣').toBe(false);
+      expect(layout.panelInViewport, '#bottom-panel should stay inside viewport').toBe(true);
+      expect(layout.actionInViewport, '.map-action-btns should stay inside viewport').toBe(true);
 
       // Open 3D viewer chrome and verify icon-only layers + mutually exclusive collapse
       await page.evaluate(() => {
@@ -304,6 +296,7 @@ test.describe('mobile map decluttering', () => {
       // Radial menu and side panel must paint above #mobile-weather-card-layer
       await page.locator('#btn-features-menu').click();
       await expect(page.locator('#radial-menu-overlay')).toHaveClass(/open/);
+      await page.waitForTimeout(350);
       const radialOnTop = await page.evaluate(() => {
         const cardRect = document.querySelector('#mobile-weather-card-layer .weather-card.full').getBoundingClientRect();
         const hit = document.elementFromPoint(cardRect.left + cardRect.width / 2, cardRect.top + 40);
@@ -324,18 +317,11 @@ test.describe('mobile map decluttering', () => {
       await page.locator('#btn-toggle-panel').click();
       await page.waitForTimeout(350);
 
-      // Expanded weather table: sticky collapse button clears header row 3
-      await page.locator('#bp-view-toggle [data-bp-view="weather"]').click();
+      // Bottom panel stays pure elevation profile when expanded
+      await expect(page.locator('#bp-view-toggle')).toHaveCount(0);
       await page.evaluate(() => { document.getElementById('bottom-panel').style.height = '420px'; });
       await page.waitForTimeout(150);
-      const collapseClears = await page.evaluate(() => {
-        const btn = document.querySelector('#weather-table-container .wt-ctrl-collapse').getBoundingClientRect();
-        const lastAdj = document.querySelector('#weather-table-container .wt-th-time .wt-ctrl-adj')?.getBoundingClientRect()
-          || Array.from(document.querySelectorAll('#weather-table-container .wt-ctrl-adj')).at(-1)?.getBoundingClientRect();
-        if (!lastAdj) return true;
-        return btn.top >= lastAdj.bottom - 2;
-      });
-      expect(collapseClears, 'weather table collapse button clears header adjust row').toBe(true);
+      await expect(page.locator('#elevation-chart-container')).toBeVisible();
 
       expect(consoleErrors).toEqual([]);
     });

@@ -169,7 +169,7 @@ html.left-handed .bp-view-toggle {
 }
 
 html.left-handed .route-summary-bar {
-  margin-left: calc(var(--bp-view-toggle-reserve) + 6px);
+  margin-left: 0;
   margin-right: 0;
   padding: 2px 12px 7px 6px;
 }
@@ -202,6 +202,11 @@ html.left-handed .tv-live-hud {
 }
 
 @media (min-width: 769px) {
+  html.left-handed body:has(#side-panel.open) .weather-card-tiled-layer {
+    left: var(--panel-width);
+    right: 0;
+  }
+
   html.left-handed body:has(#side-panel.open) #bottom-panel {
     left: var(--panel-width);
     right: 0;
@@ -215,7 +220,7 @@ html.left-handed .tv-live-hud {
 
 @media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
   html.left-handed .route-summary-bar {
-    margin-left: calc(var(--bp-view-toggle-reserve) + 4px);
+    margin-left: 0;
     margin-right: 0;
     padding: 1px 8px 5px 6px;
     justify-content: flex-end;

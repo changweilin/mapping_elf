@@ -138,13 +138,14 @@ test('app shell loads without console errors', async ({ page }) => {
   });
   await expect(page.locator('.offline-status span:last-child')).toContainText(/Online|線上/);
 
-  // Weather-center quick entries live in the map-corner weather panel and the
-  // view shortcut switches the bottom panel to the detailed weather table.
+  // Weather-center quick entries live in the map-corner weather panel; the
+  // bottom panel stays in pure elevation mode without toggling to weather.
   await clickStable(page, '#btn-weather-tool');
   await expect(page.locator('#weather-panel')).not.toHaveClass(/hidden/);
   await expect(page.locator('#btn-weather-quick-fetch')).toBeVisible();
+  await expect(page.locator('#btn-weather-quick-view')).toBeVisible();
   await clickStable(page, '#btn-weather-quick-view');
-  await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-weather/);
+  await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
 
   // Single map-side search entry opens without opening the side panel.
   await clickStable(page, '#btn-toggle-panel');
@@ -485,13 +486,11 @@ test('imports sample KML and keeps route UI functional', async ({ page }) => {
   await importFixture(page, sampleKml);
   await expectImportedRoute(page);
 
-  // Bottom panel toggles between the elevation chart and the weather table.
-  await clickActionable(page, '#bp-view-toggle [data-bp-view="weather"]');
-  await expect(page.locator('.bp-weather-scroll')).toBeVisible();
-  await expect(page.locator('#elevation-chart-container')).toBeHidden();
-  await clickActionable(page, '#bp-view-toggle [data-bp-view="elev"]');
+  // Bottom panel is pure elevation profile; tiled weather cards replace the old toggle.
+  await expect(page.locator('#bp-view-toggle')).toHaveCount(0);
+  await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
   await expect(page.locator('#elevation-chart-container')).toBeVisible();
-  await expect(page.locator('.bp-weather-scroll')).toBeHidden();
+  await expect(page.locator('.bp-weather-scroll')).toHaveCount(0);
 
   await clickActionable(page, '#btn-fit-route');
   // Import closes the side panel; reopen it like a user would so the clear

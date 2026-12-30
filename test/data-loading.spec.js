@@ -280,7 +280,7 @@ test.describe('load cancel & recovery', () => {
     await hangElevation(page);
 
     await openTool(page, '#btn-catchment-tool');
-    await page.locator('#bp-view-toggle [data-bp-view="catchment"]').click();
+    await page.locator('#btn-catchment-quick-fetch').click();
     await stopThenCancel(page);
     await expect(overlay(page)).toHaveClass(/hidden/);
 
@@ -364,7 +364,8 @@ test.describe('load priority & retention', () => {
 
     await addWaypoint(page, 0.35, 0.4, 1);
     await addWaypoint(page, 0.6, 0.4, 2);
-    await page.locator('#bp-view-toggle [data-bp-view="catchment"]').click();
+    await openTool(page, '#btn-catchment-tool');
+    await page.locator('#btn-catchment-quick-fetch').click();
     await overlayHidden(page, 40000);
     await expect.poll(() => catchmentCacheSize(page), { timeout: 40000 }).toBeGreaterThan(0);
     const cachedBefore = await catchmentCacheSize(page);
@@ -399,11 +400,11 @@ test.describe('load priority & retention', () => {
 
     await addWaypoint(page, 0.35, 0.4, 1);
     await addWaypoint(page, 0.6, 0.4, 2);
-    await page.locator('#bp-view-toggle [data-bp-view="catchment"]').click();
+    await openTool(page, '#btn-catchment-tool');
+    await page.locator('#btn-catchment-quick-fetch').click();
     await overlayHidden(page, 40000);
     await expect.poll(() => catchmentCacheSize(page), { timeout: 40000 }).toBeGreaterThan(0);
 
-    await openTool(page, '#btn-catchment-tool');
     await page.locator('#btn-catchment-clear').click();
     await expect.poll(() => catchmentCacheSize(page)).toBe(0);
     expect(await page.evaluate(() =>

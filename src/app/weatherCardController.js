@@ -94,6 +94,7 @@ export function createWeatherCardController(ctx) {
     ctx.mapManager.setWeatherCardTiledMode(true);
     targets.forEach(idx => ctx._wcStates.set(idx, 'full'));
     targets.forEach(idx => _renderWeatherCard(idx));
+    syncTiledToolbar();
     syncCatchmentBasins();
     const focusIdx = targets.includes(pivotColIdx) ? pivotColIdx : targets[0];
     ctx.highlightPoint(focusIdx, false, { centerFullCard: false, centerMap: true, scrollTiledCard: false });
@@ -433,6 +434,10 @@ export function createWeatherCardController(ctx) {
       ctx._closeMappackImportModal();
       return;
     }
+    if (isVisibleOverlay(ctx.catchmentLoadModal)) {
+      ctx.closeCatchmentLoadModal();
+      return;
+    }
     if (isVisibleOverlay(ctx.favoritesReplaceModal)) {
       ctx.closeReplaceModal();
       return;
@@ -726,7 +731,7 @@ export function createWeatherCardController(ctx) {
     wanted.forEach((colIdx) => {
       if (ctx._cardCatchmentLayers.has(colIdx)) return;
       const pt = ctx.weatherPoints[colIdx];
-      if (!isCatchmentView(colIdx) && !ctx.getCatchmentCacheHit(pt.lat, pt.lng)) return;   // panel column, not cached yet
+      if ((!ctx.catchmentPreloadEnabled || !isCatchmentView(colIdx)) && !ctx.getCatchmentCacheHit(pt.lat, pt.lng)) return;
       drawCatchmentPolygonForCard(colIdx);
     });
   }
@@ -898,7 +903,7 @@ export function createWeatherCardController(ctx) {
   // superseded fill (time change or a newer card) never lands stale (INC race
   // rule). weatherVal(key) resolves the card's already-shown weather value (same
   // fallback chain as the weather view), so no extra weather fetch is issued here.
-  async function renderCardCatchment({ key, semKey, lat, lng, dateStr, hour, weatherVal, container, detailed = true, pt = null }) {
+  async function renderCardCatchment({ key, semKey, lat, lng, dateStr, hour, weatherVal, container, detailed = true, pt = null, allowFetch = false }) {
     if (!container) return;
     const token = (_cardPanelToken.get(key) || 0) + 1;
     _cardPanelToken.set(key, token);
@@ -938,6 +943,80 @@ export function createWeatherCardController(ctx) {
     if (hasSaved) {
       if (Array.isArray(saved.terrain)) fill('terrain', saved.terrain);
       if (Array.isArray(saved.hydro)) fill('hydro', saved.hydro);
+    }
+
+    // Catchment preload OFF (default): lock automatic DEM/hydrology loading on weather cards.
+    // Missing/stale terrain or hydrology renders as clickable blank cells that prompt
+    // the user to load single point or all points.
+    const hasHydroForSchedule = hasSaved && Array.isArray(saved.hydro)
+      && (typeof ctx.catchmentCellsMatchSchedule !== 'function' || ctx.catchmentCellsMatchSchedule(saved, dateStr, hour));
+    const missingTerrain = !hasSaved;
+    const missingHydro = hydroOn && !hasHydroForSchedule;
+    if (!ctx.catchmentPreloadEnabled && !allowFetch && (missingTerrain || missingHydro)) {
+      if (missingTerrain) {
+        fill('terrain', ctx.CATCHMENT_TERRAIN_LABELS.map(() => '—'));
+        const terrainEl = container.querySelector('[data-catch="terrain"]');
+        if (terrainEl) {
+          terrainEl.classList.add('wc-catch-unloaded');
+          terrainEl.dataset.catchLoadTrigger = '1';
+          terrainEl.title = t('點擊載入水文資訊');
+        }
+      }
+      if (missingHydro) {
+        fill('hydro', ctx.CATCHMENT_HYDRO_LABELS.map(() => '—'));
+        const hydroEl = container.querySelector('[data-catch="hydro"]');
+        if (hydroEl) {
+          hydroEl.classList.add('wc-catch-unloaded');
+          hydroEl.dataset.catchLoadTrigger = '1';
+          hydroEl.title = t('點擊載入水文資訊');
+        }
+      }
+      const promptLabel = hydroOn ? t('點擊載入水文資訊') : t('點擊載入集水區資訊');
+      const promptBtn = document.createElement('button');
+      promptBtn.type = 'button';
+      promptBtn.className = 'wc-catch-load-prompt';
+      promptBtn.dataset.catchLoadTrigger = '1';
+      promptBtn.textContent = promptLabel;
+      const disclaimer = container.querySelector('.ct-disclaimer');
+      if (disclaimer) container.insertBefore(promptBtn, disclaimer);
+      else container.appendChild(promptBtn);
+
+      container.addEventListener('click', (e) => {
+        const trigger = e.target.closest('[data-catch-load-trigger="1"]');
+        if (!trigger) return;
+        e.stopPropagation();
+        if (typeof ctx.openCatchmentLoadModal !== 'function') return;
+        const isCursor = key === 'cursor';
+        const label = isCursor
+          ? 'GPS 游標'
+          : (pt?.label || ctx.getWeatherPointShortLabel?.(pt, key) || `#${Number(key) + 1}`);
+        ctx.openCatchmentLoadModal({
+          colIdx: isCursor ? null : key,
+          label,
+          isCursor,
+          onLoadSingle: () => {
+            if (isCursor) {
+              drawBasinOverlay('cursor', lat, lng, '#6366f1');
+              renderCardCatchment({ key, semKey, lat, lng, dateStr, hour, weatherVal, container, detailed, pt, allowFetch: true });
+            } else {
+              ctx.fetchAllCatchmentData({ onlyColIndex: key, force: false });
+            }
+          },
+          onLoadAll: () => {
+            ctx.fetchAllCatchmentData({ force: false });
+          },
+        });
+      });
+
+      if (_cardPanelAbort.get(key) === abort) _cardPanelAbort.delete(key);
+      return;
+    }
+
+    // Reuse saved terrain/hydrology when preload is on and the schedule still matches,
+    // so re-opening cards or toggling 水文資訊 back on does not fire duplicate API calls.
+    if (!allowFetch && !missingTerrain && !missingHydro) {
+      if (_cardPanelAbort.get(key) === abort) _cardPanelAbort.delete(key);
+      return;
     }
 
     const needsCompute = !ctx.getCatchmentCacheHit(lat, lng);
@@ -991,7 +1070,7 @@ export function createWeatherCardController(ctx) {
     // 水文資訊 off: 區域-only card. Save the terrain and stop — no hydrology request,
     // and the remembered 水文 (plus its schedule stamp) is left untouched so turning
     // 資訊 back on shows it again without a refetch.
-    if (!hydroOn) {
+    if (!hydroOn || !ctx.catchmentHydroEnabled()) {
       if (_cardPanelAbort.get(key) === abort) _cardPanelAbort.delete(key);
       ctx.saveCatchmentCells(semKey, {
         status: 'ok',
@@ -1456,17 +1535,19 @@ export function createWeatherCardController(ctx) {
 
     if (ctx.cursorCatchmentView) {
       const container = wrapper.querySelector('.wc-catchment');
-      const ctx = _cursorCardCtx;
-      if (container && ctx) {
-        drawBasinOverlay('cursor', ctx.lat, ctx.lng, '#6366f1');   // basin on the map
+      const cardCtx = _cursorCardCtx;
+      if (container && cardCtx) {
+        if (ctx.catchmentPreloadEnabled || ctx.getCatchmentCacheHit(cardCtx.lat, cardCtx.lng)) {
+          drawBasinOverlay('cursor', cardCtx.lat, cardCtx.lng, '#6366f1');   // basin on the map
+        }
         renderCardCatchment({                                       // panel body
           key: 'cursor',
           semKey: null,   // GPS cursor is ephemeral — not remembered
-          lat: ctx.lat,
-          lng: ctx.lng,
-          dateStr: ctx.dateStr,
-          hour: ctx.hour,
-          weatherVal: (k) => (ctx.data ? ctx.getCellValue(ctx.data, k, { lat: ctx.lat, lng: ctx.lng }) : '—'),
+          lat: cardCtx.lat,
+          lng: cardCtx.lng,
+          dateStr: cardCtx.dateStr,
+          hour: cardCtx.hour,
+          weatherVal: (k) => (cardCtx.data ? ctx.getCellValue(cardCtx.data, k, { lat: cardCtx.lat, lng: cardCtx.lng }) : '—'),
           container,
         });
       }
@@ -1650,6 +1731,7 @@ export function createWeatherCardController(ctx) {
         });
         syncCatchmentBasins();   // draw/clear basins for the whole set (incl. compact/closed)
         ctx.refreshOpenWeatherCards();
+        syncTiledToolbar();
       });
     });
 
@@ -1742,6 +1824,143 @@ export function createWeatherCardController(ctx) {
     ctx.highlightPoint(colIdx, false, { centerFullCard: false, centerMap: true, scrollTiledCard: false });
   };
 
+  function syncTiledToolbar() {
+    if (!ctx._wcTiledMode) return;
+    const openCols = Array.from(ctx._wcStates.entries())
+      .filter(([, m]) => m === 'full')
+      .map(([i]) => i);
+    const allCatchment = openCols.length > 0 && openCols.every((i) => cardShowsCatchment(i));
+    const allWeather = openCols.length > 0 && openCols.every((i) => !cardShowsCatchment(i));
+    const catchDisabled = !ctx.catchmentEnabled ? ' disabled' : '';
+    const mainOnly = !!ctx.weatherTableCollapsed;
+    const html = `
+      <div class="wc-tiled-toolbar-group">
+        <button type="button" class="wc-tiled-tool-btn is-accent" data-tiled-action="fetch-weather" title="${t('更新天氣')}">${t('更新天氣')}</button>
+        <button type="button" class="wc-tiled-tool-btn is-accent" data-tiled-action="fetch-catchment" title="${t('取得集水區')}"${catchDisabled}>${t('取得集水區')}</button>
+      </div>
+      <div class="wc-tiled-toolbar-group">
+        <span class="wc-tiled-tool-label">${t('日')}</span>
+        <button type="button" class="wc-tiled-tool-btn is-compact" data-tiled-action="day-minus" title="${t('減少 1 天')}">-</button>
+        <button type="button" class="wc-tiled-tool-btn" data-tiled-action="day-now" title="${t('設為今日')}">${t('今日')}</button>
+        <button type="button" class="wc-tiled-tool-btn is-compact" data-tiled-action="day-plus" title="${t('增加 1 天')}">+</button>
+      </div>
+      <div class="wc-tiled-toolbar-group">
+        <span class="wc-tiled-tool-label">${t('時')}</span>
+        <button type="button" class="wc-tiled-tool-btn is-compact" data-tiled-action="hour-minus" title="${t('減少 1 小時')}">-</button>
+        <button type="button" class="wc-tiled-tool-btn" data-tiled-action="hour-now" title="${t('設為現在')}">${t('現在')}</button>
+        <button type="button" class="wc-tiled-tool-btn is-compact" data-tiled-action="hour-plus" title="${t('增加 1 小時')}">+</button>
+      </div>
+      <div class="wc-tiled-toolbar-group">
+        <button type="button" class="wc-tiled-tool-btn${allWeather ? ' is-active' : ''}" data-tiled-action="view-weather" title="${t('全部天氣')}">${t('天氣')}</button>
+        <button type="button" class="wc-tiled-tool-btn${allCatchment ? ' is-active' : ''}" data-tiled-action="view-catchment" title="${t('全部集水區')}"${catchDisabled}>${t('集水區')}</button>
+      </div>
+      <div class="wc-tiled-toolbar-group">
+        <button type="button" class="wc-tiled-tool-btn${mainOnly ? ' is-active' : ''}" data-tiled-action="toggle-main-only" title="${mainOnly ? t('顯示全部') : t('只看主航點')}">${mainOnly ? t('只看主航點') : t('顯示全部')}</button>
+        <button type="button" class="wc-tiled-tool-btn" data-tiled-action="close-tiled" title="${t('關閉並排')}">✕</button>
+      </div>`;
+    ctx.mapManager.setTiledWeatherCardToolbarHtml(html);
+  }
+
+  function getTiledAllEligibleIndices() {
+    const mainOnly = !!ctx.weatherTableCollapsed;
+    return ctx.weatherPoints
+      .map((pt, i) => ({ pt, i }))
+      .filter(({ pt, i }) => {
+        if (!pt) return false;
+        if (mainOnly && (!pt.isWaypoint || pt.isReturn)) return false;
+        return hasLoadedWeatherCardInfo(i) && ctx.cardDetailUnlocked(i);
+      })
+      .map(({ i }) => i);
+  }
+
+  function openTiledWeatherCards({ view = null, pivotColIdx = -1 } = {}) {
+    if (!Array.isArray(ctx.weatherPoints) || ctx.weatherPoints.length === 0) {
+      ctx.showNotification('請先建立路線', 'warning', 1800);
+      return false;
+    }
+    const targets = getTiledAllEligibleIndices();
+    if (!targets.length) {
+      ctx.showWeatherNotLoadedNotice();
+      return false;
+    }
+    if (view === 'weather' || view === 'catchment') {
+      const toCatch = view === 'catchment' && ctx.catchmentEnabled;
+      targets.forEach((idx) => {
+        if (!toCatch || ctx.catchmentDetailUnlocked(idx)) {
+          setCatchmentViewMemory(idx, toCatch);
+        }
+      });
+    }
+    const pivot = (pivotColIdx >= 0 && targets.includes(pivotColIdx)) ? pivotColIdx : targets[0];
+    const ok = enterWeatherCardTiledMode(pivot, { explicitTargets: targets });
+    if (ok) syncTiledToolbar();
+    return ok;
+  }
+
+  ctx.mapManager.onTiledWeatherCardToolbarAction = (action) => {
+    switch (action) {
+      case 'fetch-weather':
+        ctx.fetchAllWeatherData({ force: true });
+        break;
+      case 'fetch-catchment':
+        if (ctx.catchmentEnabled) ctx.fetchAllCatchmentData({ force: true });
+        break;
+      case 'day-minus':
+        ctx.shiftAllDates(-1, 0);
+        break;
+      case 'day-plus':
+        ctx.shiftAllDates(+1, 0);
+        break;
+      case 'day-now':
+        ctx.shiftToNow('day');
+        break;
+      case 'hour-minus':
+        ctx.shiftAllDates(0, -1);
+        break;
+      case 'hour-plus':
+        ctx.shiftAllDates(0, +1);
+        break;
+      case 'hour-now':
+        ctx.shiftToNow('hour');
+        break;
+      case 'view-weather':
+      case 'view-catchment': {
+        const toCatch = action === 'view-catchment';
+        if (toCatch && !ctx.catchmentEnabled) return;
+        const openCols = Array.from(ctx._wcStates.entries())
+          .filter(([, m]) => m === 'full')
+          .map(([i]) => i);
+        openCols.forEach((idx) => {
+          if (toCatch ? ctx.catchmentDetailUnlocked(idx) : ctx.weatherDetailUnlocked(idx)) {
+            setCatchmentViewMemory(idx, toCatch);
+          }
+        });
+        syncCatchmentBasins();
+        ctx.refreshOpenWeatherCards();
+        syncTiledToolbar();
+        break;
+      }
+      case 'toggle-main-only': {
+        ctx.toggleWeatherTableCollapsed();
+        const targets = getTiledAllEligibleIndices();
+        if (targets.length > 0) {
+          const focus = resolveTiledFocusIdx();
+          const pivot = targets.includes(focus) ? focus : targets[0];
+          // Close cards outside new target set before re-entering
+          Array.from(ctx._wcStates.keys()).forEach((idx) => {
+            if (!targets.includes(idx)) closeWeatherCard(idx, { rememberMode: false });
+          });
+          enterWeatherCardTiledMode(pivot, { explicitTargets: targets });
+        }
+        syncTiledToolbar();
+        break;
+      }
+      case 'close-tiled':
+        collapseFromTiledMode();
+        break;
+    }
+  };
+
   ctx.mapManager.onTiledWeatherCardBackdropClick = () => {
     if (ctx._wcTiledMode) collapseFromTiledMode();
   };
@@ -1772,8 +1991,10 @@ export function createWeatherCardController(ctx) {
     minimizeWeatherCardsForLoading,
     navigateWeatherCard,
     openCursorWeatherCard,
+    openTiledWeatherCards,
     setWeatherCardModeForTargets,
     syncCatchmentBasins,
+    syncTiledToolbar,
     syncWeatherCardTiledModeState,
   };
 }

@@ -619,11 +619,11 @@
         </svg>
         <span>更新天氣</span>
       </button>
-      <button class="btn-secondary weather-quick-btn" id="btn-weather-quick-view" title="完整列表">
+      <button class="btn-secondary weather-quick-btn" id="btn-weather-quick-view" title="並排卡片">
         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
           <path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z" fill="currentColor" />
         </svg>
-        <span>完整列表</span>
+        <span>並排卡片</span>
       </button>
     </div>
     <div class="settings-group-label">Windy</div>
@@ -727,6 +727,12 @@
           <span>水文資訊</span>
         </label>
       </div>
+      <div class="catchment-preload-row catchment-gated">
+        <label class="section-switch catchment-enable-switch" title="預設關閉。關閉時不自動預載集水區與水文資料，天氣卡會鎖定自動載入，點擊空白水文資訊時再選擇載入單點或全部">
+          <input type="checkbox" id="catchment-enable-preload">
+          <span>集水區預載</span>
+        </label>
+      </div>
       <div class="weather-quick-actions catchment-quick-actions">
         <button class="btn-secondary weather-quick-btn" id="btn-catchment-quick-fetch" title="取得集水區">
           <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
@@ -734,11 +740,11 @@
           </svg>
           <span>取得集水區</span>
         </button>
-        <button class="btn-secondary weather-quick-btn" id="btn-catchment-quick-view" title="完整列表">
+        <button class="btn-secondary weather-quick-btn" id="btn-catchment-quick-view" title="並排卡片">
           <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
             <path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z" fill="currentColor" />
           </svg>
-          <span>完整列表</span>
+          <span>並排卡片</span>
         </button>
       </div>
       <div class="wp-display-matrix">
@@ -774,6 +780,7 @@
            hidden (landscape phones) or scrolled off (narrow portrait). -->
       <!-- Icon-only buttons: the labelled pill was wide enough to cover the
            距離 / 預估時間 chips of the summary bar it overlays. -->
+      <!-- Removed bp-view-toggle (bottom panel is pure elevation profile):
       <div class="bp-view-toggle" id="bp-view-toggle" role="group" aria-label="下方面板檢視切換">
         <button type="button" class="bp-view-btn active" data-bp-view="elev" aria-pressed="true" title="垂直軌跡圖" aria-label="垂直軌跡圖">
           <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
@@ -793,6 +800,7 @@
           </svg>
         </button>
       </div>
+      -->
       <!-- Always-visible route summary chips (mirror the side-panel stats).
            Lives inside .bp-chart-row so the panel's default-height math
            (handle + chart row) accounts for it automatically. -->
@@ -838,6 +846,10 @@
         </div>
       </div>
     </div>
+  </div>
+  <!-- Hidden backing schedule/weather DOM store (UI integrated into tiled weather/catchment cards) -->
+  <div id="weather-table-container" hidden aria-hidden="true"></div>
+  <!-- Removed bottom-panel weather/catchment tables:
       <div class="bp-weather-scroll">
       <div id="weather-table-container">
         <div class="weather-empty-state">
@@ -854,6 +866,7 @@
     </div>
   </div>
 
+  -->
   <!-- Side Panel -->
   <aside id="side-panel" class="side-panel open">
     <!-- Persistent panel header + 3-tab bar: stays reachable at any scroll depth. -->
@@ -1427,6 +1440,12 @@
                 <span>水文資訊</span>
               </label>
             </div>
+          </div>
+          <div class="display-overlay-row display-catchment-preload-mirror-row catchment-gated">
+            <label class="section-switch catchment-enable-switch catchment-gated" title="預設關閉。關閉時不自動預載集水區與水文資料，天氣卡會鎖定自動載入，點擊空白水文資訊時再選擇載入單點或全部">
+              <input type="checkbox" id="mirror-catchment-enable-preload" data-mirror-for="catchment-enable-preload">
+              <span>集水區預載</span>
+            </label>
             <button type="button" class="btn-secondary display-overlay-open-btn" id="btn-display-open-catchment" title="開啟集水區面板">進階</button>
           </div>
         </div>
@@ -1996,6 +2015,19 @@
       <div id="favorites-replace-list" class="favorites-replace-list"></div>
       <div class="modal-actions">
         <button class="btn-secondary" id="btn-favorites-replace-cancel">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Catchment On-Demand Load Confirmation Modal -->
+  <div id="catchment-load-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="catchment-load-modal-title">
+    <div class="modal-box catchment-load-modal-box">
+      <h3 class="modal-title" id="catchment-load-modal-title">載入集水區與水文資訊</h3>
+      <p class="catchment-load-modal-desc" id="catchment-load-modal-desc">目前關閉集水區預載，此航點尚未載入水文與集水區資料。是否要立即載入？</p>
+      <div class="modal-actions catchment-load-modal-actions">
+        <button type="button" class="btn-primary" id="btn-catchment-load-single">載入單點</button>
+        <button type="button" class="btn-secondary" id="btn-catchment-load-all">載入全部</button>
+        <button type="button" class="btn-secondary" id="btn-catchment-load-cancel">取消</button>
       </div>
     </div>
   </div>

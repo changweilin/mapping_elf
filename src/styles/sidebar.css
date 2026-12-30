@@ -1590,6 +1590,14 @@ body.route-list-dragging {
   height: 32px;
 }
 
+.catchment-preload-row {
+  margin-bottom: 8px;
+}
+
+.display-catchment-preload-mirror-row {
+  margin-top: 4px;
+}
+
 .catchment-quick-actions {
   margin-bottom: 8px;
 }

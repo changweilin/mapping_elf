@@ -319,7 +319,8 @@ export function createCatchmentTableController(ctx) {
   function autoFetchCatchment({ notify = false } = {}) {
     if (catchmentAutoFetchTimeout) { clearTimeout(catchmentAutoFetchTimeout); catchmentAutoFetchTimeout = 0; }
     if (!ctx.catchmentEnabled) return;
-    if (!ctx.bottomPanelReady || ctx.getBottomPanelView() !== 'catchment') return;
+    if (!ctx.catchmentEnabled || !ctx.catchmentPreloadEnabled) return;
+    if (!ctx.bottomPanelReady) return;
     if (isCatchmentFetching) return;
 
     const anyMissing = getCatchmentColumnIndices().some((colIdx) => {
@@ -400,6 +401,7 @@ export function createCatchmentTableController(ctx) {
 
     const result = await ctx.getCatchmentFor(pt.lat, pt.lng, { signal });
     if (!result || result.status !== 'ok' || !result.outer?.length) return null;
+    if (!ctx.catchmentHydroEnabled()) return null;
 
     let hydroEnv = null;
     try {
@@ -712,6 +714,7 @@ export function createCatchmentTableController(ctx) {
 
   return {
     autoFetchCatchment,
+    catchmentCellsMatchSchedule,
     cancelCatchmentFetchForRouteReplan,
     catchmentColumnNeedsFetch,
     fetchAllCatchmentData,

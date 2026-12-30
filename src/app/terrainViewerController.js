@@ -2126,7 +2126,7 @@ export function createTerrainViewerController(ctx) {
   function setBottomPanelView(view, persist = true) {
     const requested = BP_VIEWS.includes(view) ? view : 'elev';
     // 集水區 view is locked while the master switch is off (incl. a restored 暫存).
-    const mode = (requested === 'catchment' && !ctx.catchmentEnabled) ? 'elev' : requested;
+    const mode = 'elev'; // Bottom panel is now a pure elevation profile chart
     bottomPanelEl?.classList.toggle('bp-mode-weather', mode === 'weather');
     bottomPanelEl?.classList.toggle('bp-mode-catchment', mode === 'catchment');
     bottomPanelEl?.classList.toggle('bp-mode-elev', mode === 'elev');

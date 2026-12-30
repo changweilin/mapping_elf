@@ -358,13 +358,13 @@ test.describe('mobile app QA', () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  test('bottom weather panel remains bounded when expanded by touch', async ({ page }) => {
+  test('bottom elevation panel remains bounded when expanded by touch', async ({ page }) => {
     const consoleErrors = await openApp(page);
 
     await page.locator('#gpx-file-input').setInputFiles(shortGpx);
-    // Bottom panel defaults to the elevation chart; switch to the weather view.
-    await page.locator('#bp-view-toggle [data-bp-view="weather"]').click();
-    await expect(page.locator('#weather-table-container .wt-col-head').first()).toBeVisible();
+    await expect(page.locator('#bp-view-toggle')).toHaveCount(0);
+    await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
+    await expect(page.locator('#elevation-chart-container')).toBeVisible();
 
     const initial = await elementBounds(page, '#bottom-panel');
     expectInsideViewport(initial);
@@ -380,7 +380,7 @@ test.describe('mobile app QA', () => {
     expect(expanded.top).toBeGreaterThanOrEqual(toolbarBottom - 1);
     expectInsideViewport(expanded);
     await expect(page.locator('#bp-resize-handle')).toBeVisible();
-    await expect(page.locator('#weather-table-container')).toBeVisible();
+    await expect(page.locator('#elevation-chart-container')).toBeVisible();
     expect(consoleErrors).toEqual([]);
   });
 

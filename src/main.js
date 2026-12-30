@@ -1093,8 +1093,10 @@ let imDetailCatchment = localStorage.getItem(LS_IM_DETAIL_CATCHMENT_KEY) === '1'
 // so existing installs carry over untouched).
 const LS_CATCHMENT_ENABLED_KEY = 'mappingElf_catchmentEnabled';
 const LS_CATCHMENT_INFO_KEY = 'mappingElf_catchmentInfoEnabled';
+const LS_CATCHMENT_PRELOAD_KEY = 'mappingElf_catchmentPreload';
 let catchmentEnabled = localStorage.getItem(LS_CATCHMENT_ENABLED_KEY) !== '0';   // 集水區域, default true
 let catchmentInfoEnabled = localStorage.getItem(LS_CATCHMENT_INFO_KEY) !== '0';  // 水文資訊, default true
+let catchmentPreloadEnabled = localStorage.getItem(LS_CATCHMENT_PRELOAD_KEY) === '1'; // 集水區預載, default false
 // Effective hydrology gate: 水文 needs a basin to describe, so 區域 off vetoes it.
 const catchmentHydroEnabled = () => catchmentEnabled && catchmentInfoEnabled;
 const weatherDetailEnabledFor = (pt) => (pt?.isWaypoint ? wpDetailWeather : imDetailWeather);
@@ -1228,8 +1230,11 @@ function syncCatchmentEnabledUI() {
   if (enableEl) enableEl.checked = on;
   const infoEl = document.getElementById('catchment-enable-info');
   if (infoEl) infoEl.checked = catchmentInfoEnabled;
+  const preloadEl = document.getElementById('catchment-enable-preload');
+  if (preloadEl) preloadEl.checked = catchmentPreloadEnabled;
   [
     infoEl,                                    // 水文指標算不出來，沒有區域可描述
+    preloadEl,
     document.getElementById('wp-detail-catchment'),
     document.getElementById('btn-catchment-quick-fetch'),
     document.getElementById('btn-catchment-quick-view'),
@@ -1297,9 +1302,10 @@ function applyCatchmentEnabled(on, { persist = true } = {}) {
     clearCardCatchment('cursor');
   }
   if (bottomPanelReady) {
-    renderCatchmentPanel();     // 資訊 off drops the 水文 rows from the table
+    renderCatchmentPanel();
     refreshOpenWeatherCards();
     syncCatchmentBasins();
+    syncTiledToolbar?.();
   }
 }
 
@@ -1314,6 +1320,19 @@ function applyCatchmentInfoEnabled(on, { persist = true } = {}) {
   syncCatchmentEnabledUI();
   if (bottomPanelReady) renderCatchmentPanel();
   refreshOpenWeatherCards();
+}
+
+function applyCatchmentPreloadEnabled(on, { persist = true } = {}) {
+  catchmentPreloadEnabled = !!on;
+  if (persist) {
+    try { localStorage.setItem(LS_CATCHMENT_PRELOAD_KEY, catchmentPreloadEnabled ? '1' : '0'); } catch (_) { }
+  }
+  syncCatchmentEnabledUI();
+  if (bottomPanelReady) {
+    refreshOpenWeatherCards();
+    syncCatchmentBasins();
+    if (catchmentEnabled && catchmentPreloadEnabled) autoFetchCatchment();
+  }
 }
 
 let paceParams = (() => {
@@ -1823,6 +1842,7 @@ function applySettingsFromStorage() {
   imDetailCatchment = localStorage.getItem(LS_IM_DETAIL_CATCHMENT_KEY) === '1';
   catchmentEnabled = localStorage.getItem(LS_CATCHMENT_ENABLED_KEY) !== '0';
   catchmentInfoEnabled = localStorage.getItem(LS_CATCHMENT_INFO_KEY) !== '0';
+  catchmentPreloadEnabled = localStorage.getItem(LS_CATCHMENT_PRELOAD_KEY) === '1';
   weatherEnabled = localStorage.getItem(LS_WEATHER_ENABLED_KEY) !== '0';
   try {
     paceParams = { ...DEFAULT_PACE_PARAMS, ...JSON.parse(localStorage.getItem(LS_PACE_PARAMS_KEY) || 'null') };
@@ -1899,6 +1919,7 @@ function applySettingsFromStorage() {
   if (imDetailCatchmentEl) imDetailCatchmentEl.checked = imDetailCatchment;
   applyCatchmentEnabled(catchmentEnabled, { persist: false });
   applyCatchmentInfoEnabled(catchmentInfoEnabled, { persist: false });
+  applyCatchmentPreloadEnabled(catchmentPreloadEnabled, { persist: false });
   const weatherEnableReloadEl = document.getElementById('weather-enable');
   if (weatherEnableReloadEl) weatherEnableReloadEl.checked = weatherEnabled;
   syncDisplayControlMirrors();
@@ -2427,8 +2448,20 @@ function initWaypointSettings() {
       applyCatchmentInfoEnabled(catchmentInfoEl.checked);
     });
   }
+  const catchmentPreloadEl = document.getElementById('catchment-enable-preload');
+  if (catchmentPreloadEl) {
+    catchmentPreloadEl.checked = catchmentPreloadEnabled;
+    catchmentPreloadEl.addEventListener('change', () => {
+      if (isRouteWeatherBusy()) {
+        runOrDeferBusySetting('catchment-enable-preload', () => catchmentPreloadEl.dispatchEvent(new Event('change')));
+        return;
+      }
+      applyCatchmentPreloadEnabled(catchmentPreloadEl.checked);
+    });
+  }
   applyCatchmentEnabled(catchmentEnabled, { persist: false });
   applyCatchmentInfoEnabled(catchmentInfoEnabled, { persist: false });
+  applyCatchmentPreloadEnabled(catchmentPreloadEnabled, { persist: false });
 
   const weatherEnableEl = document.getElementById('weather-enable');
   if (weatherEnableEl) {
@@ -3133,7 +3166,6 @@ btnWeatherTool?.addEventListener('click', () => {
       const isReturn = !!mapManager.highlightedIsReturn;
       const colIdx = weatherPoints.findIndex(p => p.isWaypoint && p.wpIndex === mapManager.highlightedWpIndex && !!p.isReturn === isReturn);
       if (colIdx >= 0) {
-        setBottomPanelView('weather');
         highlightPoint(colIdx, false, { centerMap: false });
       }
     }
@@ -3150,9 +3182,7 @@ btnCatchmentTool?.addEventListener('click', () => {
       const isReturn = !!mapManager.highlightedIsReturn;
       const colIdx = weatherPoints.findIndex(p => p.isWaypoint && p.wpIndex === mapManager.highlightedWpIndex && !!p.isReturn === isReturn);
       if (colIdx >= 0) {
-        setBottomPanelView('catchment');
         highlightWeatherColumn(colIdx);
-        centerWeatherColumn(colIdx);
       }
     }
   }
@@ -9512,10 +9542,12 @@ const catchmentTableController = createCatchmentTableController({
   wcTipAttr,
   get weatherPoints() { return weatherPoints; },
   get weatherTableCollapsed() { return weatherTableCollapsed; },
+  get catchmentPreloadEnabled() { return catchmentPreloadEnabled; },
 });
 const {
   autoFetchCatchment,
   cancelCatchmentFetchForRouteReplan,
+  catchmentCellsMatchSchedule,
   catchmentColumnNeedsFetch,
   fetchAllCatchmentData,
   fetchCatchmentForUnloadedColumn,
@@ -9530,11 +9562,60 @@ let _wcTiledMode = false;
 const _wcTiledAutoOpenedCols = new Set();
 let cursorCatchmentView = false;            // GPS-cursor card catchment toggle
 const _cardCatchmentLayers = new Map();     // key → L.layerGroup drawn on the map
+// =========== Catchment On-Demand Load Modal ===========
+const catchmentLoadModal = document.getElementById('catchment-load-modal');
+const catchmentLoadModalDesc = document.getElementById('catchment-load-modal-desc');
+const btnCatchmentLoadSingle = document.getElementById('btn-catchment-load-single');
+const btnCatchmentLoadAll = document.getElementById('btn-catchment-load-all');
+const btnCatchmentLoadCancel = document.getElementById('btn-catchment-load-cancel');
+let _catchmentLoadModalHandlers = null;
+
+function closeCatchmentLoadModal() {
+  _catchmentLoadModalHandlers = null;
+  if (catchmentLoadModal) catchmentLoadModal.classList.add('hidden');
+  document.body.classList.remove('modal-open');
+}
+
+function openCatchmentLoadModal({ label = '', isCursor = false, onLoadSingle = null, onLoadAll = null } = {}) {
+  if (!catchmentLoadModal) return;
+  _catchmentLoadModalHandlers = { onLoadSingle, onLoadAll };
+  if (catchmentLoadModalDesc) {
+    const pointPart = label ? `（${label}）` : '';
+    catchmentLoadModalDesc.textContent = isCursor
+      ? `${t('目前關閉集水區預載，此位置')}${pointPart}${t('尚未載入水文與集水區資料。是否要立即載入？')}`
+      : `${t('目前關閉集水區預載，此航點')}${pointPart}${t('尚未載入水文與集水區資料。是否要立即載入？')}`;
+  }
+  if (btnCatchmentLoadAll) btnCatchmentLoadAll.classList.toggle('hidden', !!isCursor);
+  catchmentLoadModal.classList.remove('hidden');
+  document.body.classList.add('modal-open');
+}
+
+btnCatchmentLoadSingle?.addEventListener('click', () => {
+  const fn = _catchmentLoadModalHandlers?.onLoadSingle;
+  closeCatchmentLoadModal();
+  fn?.();
+});
+btnCatchmentLoadAll?.addEventListener('click', () => {
+  const fn = _catchmentLoadModalHandlers?.onLoadAll;
+  closeCatchmentLoadModal();
+  fn?.();
+});
+btnCatchmentLoadCancel?.addEventListener('click', closeCatchmentLoadModal);
+catchmentLoadModal?.addEventListener('click', (e) => {
+  if (e.target === catchmentLoadModal) closeCatchmentLoadModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && catchmentLoadModal && !catchmentLoadModal.classList.contains('hidden')) {
+    closeCatchmentLoadModal();
+  }
+});
+
 // =========== Weather Card controller (extracted to src/app/weatherCardController.js) ===========
 const weatherCardController = createWeatherCardController({
   CATCHMENT_CARD_WEATHER_KEYS,
   CATCHMENT_FLAT_NOTE,
   CATCHMENT_HYDRO_LABELS,
+  CATCHMENT_TERRAIN_LABELS,
   ROW_KEY_TO_WINDY_LAYER,
   WEATHER_CARD_BOTTOM_ROWS,
   WEATHER_CARD_CORE_MIDDLE_ROWS,
@@ -9561,8 +9642,19 @@ const weatherCardController = createWeatherCardController({
   catchmentDetailEnabledFor,
   catchmentDetailUnlocked,
   get catchmentEnabled() { return catchmentEnabled; },
+  get catchmentPreloadEnabled() { return catchmentPreloadEnabled; },
+  catchmentCellsMatchSchedule,
   catchmentHydroEnabled,
+  catchmentLoadModal,
   catchmentSevClass,
+  closeCatchmentLoadModal,
+  openCatchmentLoadModal,
+  fetchAllCatchmentData,
+  fetchAllWeatherData,
+  shiftAllDates,
+  shiftToNow,
+  toggleWeatherTableCollapsed,
+  get weatherTableCollapsed() { return weatherTableCollapsed; },
   closeExportModal,
   get closeMapSearchBar() { return closeMapSearchBar; },
   closeReplaceModal,
@@ -9651,8 +9743,10 @@ const {
   minimizeWeatherCardsForLoading,
   navigateWeatherCard,
   openCursorWeatherCard,
+  openTiledWeatherCards,
   setWeatherCardModeForTargets,
   syncCatchmentBasins,
+  syncTiledToolbar,
   syncWeatherCardTiledModeState,
 } = weatherCardController;
 
@@ -10084,12 +10178,13 @@ async function init() {
     }
   });
 
-  // --- Weather center quick entries: 取得 (update weather) and 下方面板檢視 ---
+  // --- Weather center quick entries: 取得 (update weather) and 並排天氣卡 ---
   {
-    const openWeatherView = () => setBottomPanelView('weather');
-    document.getElementById('btn-weather-quick-view')?.addEventListener('click', openWeatherView);
+    document.getElementById('btn-weather-quick-view')?.addEventListener('click', () => {
+      setWeatherPanelActive(false);
+      openTiledWeatherCards({ view: 'weather' });
+    });
     document.getElementById('btn-weather-quick-fetch')?.addEventListener('click', () => {
-      openWeatherView();
       if (mapManager.highlightedWpIndex >= 0) {
         const isReturn = !!mapManager.highlightedIsReturn;
         const colIdx = weatherPoints.findIndex(p => p.isWaypoint && p.wpIndex === mapManager.highlightedWpIndex && !!p.isReturn === isReturn);
@@ -10104,14 +10199,13 @@ async function init() {
 
   // --- 集水區 quick entries: same pair as weather, gated by the master switch ---
   {
-    const openCatchmentView = () => setBottomPanelView('catchment');
     document.getElementById('btn-catchment-quick-view')?.addEventListener('click', () => {
       if (!catchmentEnabled) return;
-      openCatchmentView();
+      setCatchmentPanelActive(false);
+      openTiledWeatherCards({ view: 'catchment' });
     });
     document.getElementById('btn-catchment-quick-fetch')?.addEventListener('click', () => {
       if (!catchmentEnabled) return;
-      openCatchmentView();
       if (mapManager.highlightedWpIndex >= 0) {
         const isReturn = !!mapManager.highlightedIsReturn;
         const colIdx = weatherPoints.findIndex(p => p.isWaypoint && p.wpIndex === mapManager.highlightedWpIndex && !!p.isReturn === isReturn);

@@ -226,13 +226,12 @@ test.describe('handedness toggle', () => {
     let bottom = await page.locator('#bottom-panel').boundingBox();
     let actionBtns = await page.locator('.map-action-btns').boundingBox();
     let panelBtn = await page.locator('#btn-toggle-panel').boundingBox();
-    let bpToggle = await page.locator('#bp-view-toggle').boundingBox();
 
     expect(side.x, 'default side panel is on the right').toBeGreaterThan(640);
     expect(bottom.x + bottom.width, 'default bottom panel stops at side panel left edge').toBeLessThanOrEqual(side.x + 1);
     expect(actionBtns.x, 'default map action buttons are on the left').toBeLessThan(100);
     expect(panelBtn.x, 'default hamburger button is on the right').toBeGreaterThan(640);
-    expect(bpToggle.x, 'default bottom view toggle is on the right').toBeGreaterThan(400);
+    await expect(page.locator('#bp-view-toggle')).toHaveCount(0);
     await expect(page.locator('.leaflet-control-zoom')).toHaveCount(0);
 
     await toggleBtn.click();
@@ -246,13 +245,11 @@ test.describe('handedness toggle', () => {
     bottom = await page.locator('#bottom-panel').boundingBox();
     actionBtns = await page.locator('.map-action-btns').boundingBox();
     panelBtn = await page.locator('#btn-toggle-panel').boundingBox();
-    bpToggle = await page.locator('#bp-view-toggle').boundingBox();
 
     expect(side.x, 'left-handed side panel is on the left').toBeLessThan(10);
     expect(bottom.x, 'left-handed bottom panel starts at side panel right edge').toBeGreaterThanOrEqual(side.x + side.width - 1);
     expect(actionBtns.x + actionBtns.width, 'left-handed map action buttons are on the right').toBeGreaterThan(1180);
     expect(panelBtn.x, 'left-handed hamburger button is on the left').toBeLessThan(100);
-    expect(bpToggle.x - bottom.x, 'left-handed bottom view toggle is on the left edge of bottom panel').toBeLessThan(100);
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#btn-toggle-handedness', { state: 'visible' });
@@ -290,12 +287,11 @@ test.describe('handedness toggle', () => {
 
     const actionBtns = await page.locator('.map-action-btns').boundingBox();
     const panelBtn = await page.locator('#btn-toggle-panel').boundingBox();
-    const bpToggle = await page.locator('#bp-view-toggle').boundingBox();
 
     expect(panelBtn.x, 'mobile left-handed menu button on left').toBeLessThan(80);
     expect(actionBtns.x + actionBtns.width, 'mobile left-handed action buttons on right').toBeGreaterThan(330);
     expect(actionBtns.x + actionBtns.width, 'mobile left-handed action buttons inside viewport').toBeLessThanOrEqual(390);
-    expect(bpToggle.x, 'mobile left-handed bottom view toggle on left').toBeLessThan(60);
+    await expect(page.locator('#bp-view-toggle')).toHaveCount(0);
     await expect(page.locator('.leaflet-control-zoom')).toHaveCount(0);
   });
 });

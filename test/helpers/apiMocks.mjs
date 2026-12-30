@@ -43,12 +43,14 @@ export function coneElevation(page, { stats = null, delayMs = 0, deadZone = null
  * be too kind a fixture and the basin shape for an arbitrary waypoint matters.
  * @param {{demCalls:number}} [opts.stats]
  */
-export function fbmElevation(page, { stats = null, anchor = ANCHOR } = {}) {
+export function fbmElevation(page, { stats = null, anchor = ANCHOR, minGridPoints = 50 } = {}) {
   return page.route(/v1\/elevation/, (route) => {
-    if (stats) stats.demCalls = (stats.demCalls || 0) + 1;
     const url = new URL(route.request().url());
     const lats = (url.searchParams.get('latitude') || '').split(',').map(Number);
     const lngs = (url.searchParams.get('longitude') || '').split(',').map(Number);
+    if (stats && lats.length >= minGridPoints) {
+      stats.demCalls = (stats.demCalls || 0) + 1;
+    }
     const elevation = lats.map((la, i) => {
       const dy = (la - anchor[0]) * 111320;
       const dx = (lngs[i] - anchor[1]) * 111320 * Math.cos(anchor[0] * Math.PI / 180);

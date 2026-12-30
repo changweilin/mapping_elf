@@ -54,6 +54,7 @@ const PREFERENCE_STATE_KEYS = [
   'mappingElf_imDetailCatchment',
   'mappingElf_catchmentEnabled',
   'mappingElf_catchmentInfoEnabled',
+  'mappingElf_catchmentPreload',
   'mappingElf_weatherEnabled',
   'mappingElf_windyLayer',
   'mappingElf_windyModel',

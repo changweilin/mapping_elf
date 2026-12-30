@@ -1,6 +1,6 @@
 # Mapping Elf 專案控管中心
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 本文件為 Mapping Elf 唯一的**未完待辦與發布門檻**控管入口。已完成項目的詳細變更歷史由 Git log 保存，不再堆疊於本文件。
 
@@ -11,6 +11,12 @@ Last updated: 2026-12-29
 - 修改資料格式、隱私資料流、外部 API 或 durable state 時，同步更新對應真相源（見底部索引）。
 
 ## 待辦與發布門檻
+
+### 開發待辦（UI 與測試同步）
+
+| 序 | 狀態 | 工作包 | 未完成項目與完成條件 | 細節來源 |
+| --- | --- | --- | --- | --- |
+| T1 | 待處理 | 查明 `test/catchment.spec.js:314` 的單一 `floodCalls` 競態差異 | 原 7 項 E2E 失敗已修復 6 項（`bottom-panel.spec.js` 10/10、`mobile-map-declutter.spec.js` 6/6、`device-interaction-audit.spec.js:222` 1/1、`catchment.spec.js` 18/19 通過；`test:fast` 14/14 與 `build:web` 通過）。僅剩：<br>- `test/catchment.spec.js:314`（`水文資訊 off`: `Expected: 4, Received: 5`，`wp1` 於 `uncheck()` 與 `check()` 之間多送 1 次 `flood-api` 請求） | `test/catchment.spec.js` |
 
 ### 發布門檻主線（外部裝置／商店作業）
 

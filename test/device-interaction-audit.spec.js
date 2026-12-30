@@ -299,26 +299,13 @@ for (const device of DEVICES) {
     expect(Math.round(toastBottom), 'toast clears the 下方面板').toBeLessThanOrEqual(Math.round(panelTop) + 1);
   });
 
-  test(`[${device.label}] the 檢視切換 pill owns its top edge, not the 分割線`, async ({ page }) => {
+  test(`[${device.label}] bottom panel stays in elevation mode without legacy view toggle`, async ({ page }) => {
     await boot(page, device);
     await loadRoute(page);
     await setSidePanel(page, false);
     await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-elev/);
-
-    // The 分割線's invisible ::before grab area reaches 12px into the panel and
-    // used to win over the pill, turning a view switch into a resize drag.
-    const btn = page.locator('#bp-view-toggle [data-bp-view="weather"]');
-    const box = await btn.boundingBox();
-    const pt = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + 2) };
-    expect(
-      await page.evaluate((p) => !!document.elementFromPoint(p.x, p.y)?.closest('#bp-view-toggle'), pt),
-      'the pill, not the 分割線, is on top at the pill’s top edge',
-    ).toBe(true);
-
-    const before = await page.locator('#bottom-panel').evaluate((el) => el.offsetHeight);
-    await page.mouse.click(pt.x, pt.y);
-    await expect(page.locator('#bottom-panel')).toHaveClass(/bp-mode-weather/);
-    expect(await page.locator('#bottom-panel').evaluate((el) => el.offsetHeight), 'the tap did not resize the panel').toBe(before);
+    await expect(page.locator('#bp-view-toggle')).toHaveCount(0);
+    await expect(page.locator('#elevation-chart-container')).toBeVisible();
   });
 
   test(`[${device.label}] a collapsed 下方面板 gives the screen back`, async ({ page }) => {

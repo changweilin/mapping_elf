@@ -2204,7 +2204,7 @@ body.radial-menu-active .map-action-btns,
   /* Right margin reserves the footprint of #bp-view-toggle, which is absolutely
      positioned over this same row — padding-right allowed overflowing chips to
      scroll under the pill. */
-  margin-right: calc(var(--bp-view-toggle-reserve) + 6px);
+  margin-right: 0;
   padding: 2px 6px 7px 12px;
   overflow-x: auto;
   /* Never shrink: in elevation mode this is a flex item of .bp-chart-row, and a
@@ -2249,7 +2249,7 @@ body.radial-menu-active .map-action-btns,
 @media (max-width: 640px) {
   .route-summary-bar {
     gap: 6px;
-    margin-right: calc(var(--bp-view-toggle-reserve) + 4px);
+    margin-right: 0;
     padding: 1px 2px 5px 6px;
     /* Phones: the four chips can exceed the strip. Left-align so 距離 / 預估時間
        stay put and the rest scrolls (centred overflow would clip them). */

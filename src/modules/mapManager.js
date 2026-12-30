@@ -3627,7 +3627,14 @@ export class MapManager {
       layer.id = 'weather-card-tiled-layer';
       layer.className = 'weather-card-tiled-layer';
       layer.setAttribute('aria-label', '並排天氣卡');
-      layer.innerHTML = '<div class="wc-tiled-track"></div><div class="wc-tiled-pager" aria-live="polite"></div>';
+      layer.innerHTML = '<div class="wc-tiled-toolbar" role="toolbar" aria-label="並排天氣卡工具列"></div><div class="wc-tiled-track"></div><div class="wc-tiled-pager" aria-live="polite"></div>';
+      const toolbar = layer.querySelector('.wc-tiled-toolbar');
+      toolbar?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-tiled-action]');
+        if (!btn || btn.disabled) return;
+        e.stopPropagation();
+        this.onTiledWeatherCardToolbarAction?.(btn.dataset.tiledAction, btn);
+      });
       document.body.appendChild(layer);
 
       L.DomEvent.disableClickPropagation(layer);
@@ -3697,7 +3704,7 @@ export class MapManager {
           pointerMoved = false;
           return;
         }
-        if (e.target.closest('.weather-card, .wc-tiled-pager')) return;
+        if (e.target.closest('.weather-card, .wc-tiled-pager, .wc-tiled-toolbar')) return;
         if (e.target === track) {
           const rect = track.getBoundingClientRect();
           if (e.clientX >= rect.left + track.clientWidth || e.clientY >= rect.top + track.clientHeight) return;
@@ -3771,6 +3778,12 @@ export class MapManager {
     }
     html += `<span class="wc-tiled-count">${activePos + 1} / ${items.length}</span>`;
     pager.innerHTML = html;
+  }
+
+  setTiledWeatherCardToolbarHtml(html) {
+    const layer = this._tiledWeatherCardLayer();
+    const toolbar = layer?.querySelector('.wc-tiled-toolbar');
+    if (toolbar) toolbar.innerHTML = html || '';
   }
 
   setWeatherCardTiledMode(enabled) {
